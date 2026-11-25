@@ -1,0 +1,84 @@
+name: Build Clone Drums
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2022
+            name: Windows
+          - os: macos-14          # runner Apple Silicon; el binario sale universal (arm64 + x86_64)
+            name: macOS
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure (Windows)
+        if: runner.os == 'Windows'
+        run: cmake -B build -G "Visual Studio 17 2022" -A x64
+
+      - name: Configure (macOS)
+        if: runner.os == 'macOS'
+        run: cmake -B build -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build
+        run: cmake --build build --config Release --parallel 4
+
+      - name: Package (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          $vst3 = Get-ChildItem -Path build -Recurse -Directory -Filter "Clone Drums.vst3" | Select-Object -First 1
+          $exe  = Get-ChildItem -Path build -Recurse -File -Filter "Clone Drums.exe" | Select-Object -First 1
+          Compress-Archive -Path $vst3.FullName -DestinationPath dist/CloneDrums-Windows-VST3.zip
+          Compress-Archive -Path $exe.FullName  -DestinationPath dist/CloneDrums-Windows-Standalone.zip
+
+      - name: Package (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          mkdir -p dist
+          VST3=$(find build -type d -name "Clone Drums.vst3" | head -1)
+          APP=$(find build -type d -name "Clone Drums.app" | head -1)
+          AU=$(find build -type d -name "Clone Drums.component" | head -1)
+          # firma ad-hoc: necesaria para que cargue en Apple Silicon
+          codesign --force --deep --sign - "$VST3"
+          codesign --force --deep --sign - "$APP"
+          codesign --force --deep --sign - "$AU"
+          echo "Arquitecturas del VST3:"
+          lipo -archs "$VST3/Contents/MacOS/Clone Drums"
+          ditto -c -k --keepParent "$VST3" dist/CloneDrums-macOS-VST3.zip
+          ditto -c -k --keepParent "$APP"  dist/CloneDrums-macOS-Standalone.zip
+          ditto -c -k --keepParent "$AU"   dist/CloneDrums-macOS-AU.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CloneDrums-${{ matrix.name }}
+          path: dist/*.zip
+
+  release:
+    name: Publicar release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: CloneDrums-*
+          merge-multiple: true
+          path: dist
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*.zip
