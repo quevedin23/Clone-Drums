@@ -63,25 +63,43 @@ jobs:
           "@ | Out-File -FilePath installer.iss -Encoding utf8
           iscc installer.iss
 
-      - name: Package & Installer (macOS)
+- name: Package & Installer (macOS)
         if: runner.os == 'macOS'
         run: |
-          mkdir -p dist
+          mkdir -p dist pkg_root/Library/Audio/Plug-Ins/VST3 pkg_root/Applications scripts
           VST3=$(find build -type d -name "Clone Drums.vst3" | head -1)
           APP=$(find build -type d -name "Clone Drums.app" | head -1)
-          # firma ad-hoc: necesaria para que cargue en Apple Silicon
+
           codesign --force --deep --sign - "$VST3"
           codesign --force --deep --sign - "$APP"
-          echo "Arquitecturas del VST3:"
           lipo -archs "$VST3/Contents/MacOS/Clone Drums"
+
           ditto -c -k --keepParent "$VST3" dist/CloneDrums-macOS-VST3.zip
           ditto -c -k --keepParent "$APP"  dist/CloneDrums-macOS-Standalone.zip
 
-          mkdir -p pkg_root/Library/Audio/Plug-Ins/VST3
-          mkdir -p pkg_root/Applications
           cp -R "$VST3" "pkg_root/Library/Audio/Plug-Ins/VST3/"
-          cp -R "$APP" "pkg_root/Applications/"
+          cp -R "$APP"  "pkg_root/Applications/"
+
+          cat << 'EOF' > scripts/postinstall
+          #!/bin/bash
+          SYS_VST3="/Library/Audio/Plug-Ins/VST3/Clone Drums.vst3"
+          USER_HOME=$(dscl . -read /Users/"$USER" NFSHomeDirectory 2>/dev/null | awk '{print $2}')
+          [ -z "$USER_HOME" ] && USER_HOME="$HOME"
+          USER_VST3="$USER_HOME/Library/Audio/Plug-Ins/VST3/Clone Drums.vst3"
+
+          if [ -d "$SYS_VST3" ]; then
+            mkdir -p "$USER_HOME/Library/Audio/Plug-Ins/VST3"
+            rm -rf "$USER_VST3"
+            cp -R "$SYS_VST3" "$USER_VST3"
+            xattr -cr "$SYS_VST3" "$USER_VST3" 2>/dev/null || true
+            codesign --force --deep --sign - "$SYS_VST3" "$USER_VST3" 2>/dev/null || true
+          fi
+          exit 0
+          EOF
+          chmod +x scripts/postinstall
+
           pkgbuild --root pkg_root \
+            --scripts scripts \
             --identifier com.clonedrums.pkg \
             --version 1.0.0 \
             --install-location / \
