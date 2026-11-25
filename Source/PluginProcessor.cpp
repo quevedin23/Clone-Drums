@@ -28,6 +28,7 @@ std::shared_ptr<const dc::Kit> DrumClonerProcessor::getKit()
 void DrumClonerProcessor::loadFile (const juce::File& f)
 {
     currentFile = f;
+    seqPlaying = false;
     const int gen = ++generation;
     const float sens = sensitivity.load();
     busy = true;
@@ -45,6 +46,38 @@ void DrumClonerProcessor::loadFile (const juce::File& f)
         busy = false;
         ++uiVersion;
     });
+}
+
+//==============================================================================
+std::vector<DrumClonerProcessor::SeqEvent> DrumClonerProcessor::buildSequence (const dc::Kit& k, double& loopSec) const
+{
+    const double tempo = bpm.load();
+    const bool q = quantize.load();
+    std::vector<SeqEvent> ev;
+    for (const auto& h : k.hits)
+    {
+        double sec = h.time;
+        if (q) sec = std::round (h.time * tempo / 60.0 * 4.0) / 4.0 * 60.0 / tempo;   // rejilla 1/16
+        ev.push_back ({ sec, dc::drumNote (h.type), 0.35f + 0.65f * h.strength });
+    }
+    std::sort (ev.begin(), ev.end(), [] (const SeqEvent& a, const SeqEvent& b) { return a.sec < b.sec; });
+    loopSec = std::max (0.5, k.lengthSec);
+    return ev;
+}
+
+void DrumClonerProcessor::startPreview()
+{
+    auto k = getKit();
+    if (k == nullptr || k->hits.empty()) return;
+    double loop = 1.0;
+    auto ev = buildSequence (*k, loop);
+    {
+        const juce::SpinLock::ScopedLockType l (seqLock);
+        pendingSeq = std::move (ev);
+        pendingLoop = loop;
+        seqPending = true;
+    }
+    seqPlaying = true;
 }
 
 //==============================================================================
@@ -109,7 +142,35 @@ void DrumClonerProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::
             for (auto& v : voices) v.active = false;
         }
     }
+    {
+        const juce::SpinLock::ScopedTryLockType l (seqLock);
+        if (l.isLocked() && seqPending.load())
+        {
+            seqEvents.swap (pendingSeq);
+            seqLoop = pendingLoop;
+            seqTime = 0.0;
+            seqIdx = 0;
+            seqPending = false;
+        }
+    }
     if (audioKit == nullptr) return;
+
+    // preescucha del patron MIDI: genera las notas dentro del bloque
+    if (seqPlaying.load() && ! seqEvents.empty())
+    {
+        const double dt = 1.0 / hostSampleRate;
+        for (int i = 0; i < numSamples; ++i)
+        {
+            while (seqIdx < seqEvents.size() && seqEvents[seqIdx].sec <= seqTime)
+            {
+                midi.addEvent (juce::MidiMessage::noteOn (1, seqEvents[seqIdx].note, seqEvents[seqIdx].vel), i);
+                ++seqIdx;
+            }
+            seqTime += dt;
+            if (seqTime >= seqLoop) { seqTime -= seqLoop; seqIdx = 0; }
+        }
+        seqTimeUi = seqTime;
+    }
 
     int pos = 0;
     for (const auto meta : midi)
@@ -125,19 +186,20 @@ void DrumClonerProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::
 //==============================================================================
 static juce::File tempDir()
 {
-    auto d = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("DrumCloner");
+    auto d = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("CloneDrums");
     d.createDirectory();
     return d;
 }
 
-juce::File DrumClonerProcessor::exportOneShot (int type)
+juce::File DrumClonerProcessor::exportOneShot (int type, const juce::File& dir)
 {
     auto k = getKit();
     if (k == nullptr || ! k->shots[(size_t) type].valid) return {};
     const auto& shot = k->shots[(size_t) type];
 
-    auto f = tempDir().getChildFile (juce::String (dc::drumName (type)).removeCharacters (" ")
-                                     + "_" + k->name.upToLastOccurrenceOf (".", false, false) + ".wav");
+    auto folder = dir.isDirectory() ? dir : tempDir();
+    auto f = folder.getChildFile (juce::String (dc::drumName (type)).removeCharacters (" ")
+                                  + "_" + k->name.upToLastOccurrenceOf (".", false, false) + ".wav");
     f.deleteFile();
 
     std::unique_ptr<juce::FileOutputStream> stream (f.createOutputStream());
@@ -152,7 +214,15 @@ juce::File DrumClonerProcessor::exportOneShot (int type)
     return f;
 }
 
-juce::File DrumClonerProcessor::exportMidi()
+int DrumClonerProcessor::exportAllOneShots (const juce::File& dir)
+{
+    int n = 0;
+    for (int t = 0; t < dc::NumTypes; ++t)
+        if (exportOneShot (t, dir).existsAsFile()) ++n;
+    return n;
+}
+
+juce::File DrumClonerProcessor::exportMidi (const juce::File& dir)
 {
     auto k = getKit();
     if (k == nullptr || k->hits.empty()) return {};
@@ -189,7 +259,8 @@ juce::File DrumClonerProcessor::exportMidi()
     mf.setTicksPerQuarterNote (ppq);
     mf.addTrack (seq);
 
-    auto f = tempDir().getChildFile ("DrumMap_" + k->name.upToLastOccurrenceOf (".", false, false) + ".mid");
+    auto folder = dir.isDirectory() ? dir : tempDir();
+    auto f = folder.getChildFile ("DrumMap_" + k->name.upToLastOccurrenceOf (".", false, false) + ".mid");
     f.deleteFile();
     juce::FileOutputStream out (f);
     if (out.failedToOpen()) return {};
@@ -200,7 +271,7 @@ juce::File DrumClonerProcessor::exportMidi()
 //==============================================================================
 void DrumClonerProcessor::getStateInformation (juce::MemoryBlock& dest)
 {
-    juce::XmlElement xml ("DrumCloner");
+    juce::XmlElement xml ("CloneDrums");
     xml.setAttribute ("file", currentFile.getFullPathName());
     xml.setAttribute ("sens", (double) sensitivity.load());
     copyXmlToBinary (xml, dest);

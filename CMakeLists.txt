@@ -6,7 +6,7 @@ set(CMAKE_OSX_ARCHITECTURES "arm64;x86_64" CACHE STRING "" FORCE)
 set(CMAKE_OSX_DEPLOYMENT_TARGET "10.15" CACHE STRING "")
 set(CMAKE_CXX_STANDARD 17)
 
-project(CloneDrums VERSION 0.1.0)
+project(CloneDrums VERSION 0.2.0)
 
 include(FetchContent)
 FetchContent_Declare(JUCE
@@ -22,17 +22,27 @@ else()
     set(CD_COPY_AFTER_BUILD TRUE)
 endif()
 
+# VST3 para todos los DAW compatibles; AU extra en Mac (Logic Pro, GarageBand, MainStage).
+if(APPLE)
+    set(CD_FORMATS VST3 AU Standalone)
+else()
+    set(CD_FORMATS VST3 Standalone)
+endif()
+
 juce_add_plugin(CloneDrums
     COMPANY_NAME "CloneDrums"
-    IS_SYNTH TRUE                 # aparece como instrumento en Ableton
+    IS_SYNTH TRUE                 # aparece como instrumento
     NEEDS_MIDI_INPUT TRUE
     NEEDS_MIDI_OUTPUT FALSE
     PLUGIN_MANUFACTURER_CODE Cdrm
     PLUGIN_CODE Cdr1
-    FORMATS VST3 Standalone
-    COPY_PLUGIN_AFTER_BUILD ${CD_COPY_AFTER_BUILD}  # Mac: ~/Library/Audio/Plug-Ins/VST3 | Windows: Common Files/VST3 (requiere admin)
+    FORMATS ${CD_FORMATS}
+    COPY_PLUGIN_AFTER_BUILD ${CD_COPY_AFTER_BUILD}
     VST3_CATEGORIES Instrument Drum
     PRODUCT_NAME "Clone Drums")
+
+# Imagen de fondo (discos de cristal) incrustada en el binario
+juce_add_binary_data(CloneDrumsAssets SOURCES Assets/crystals.jpg)
 
 target_sources(CloneDrums PRIVATE
     Source/DrumAnalyzer.h
@@ -48,6 +58,7 @@ target_compile_definitions(CloneDrums PUBLIC
 
 target_link_libraries(CloneDrums
     PRIVATE
+        CloneDrumsAssets
         juce::juce_audio_utils
         juce::juce_audio_formats
         juce::juce_dsp

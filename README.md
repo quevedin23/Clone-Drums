@@ -1,6 +1,6 @@
 # Clone Drums
 
-Plugin VST3 que clona la base ritmica de cualquier track: detecta los golpes, extrae un one-shot por elemento
+Plugin (VST3 en Windows y Mac, mas AU en Mac) que clona la base ritmica de cualquier track: detecta los golpes, extrae un one-shot por elemento
 (kick, snare, clap, hat, open hat, perc) y genera un mapa MIDI arrastrable al arrangement.
 
 Windows (x64) y macOS (Intel + Apple Silicon, binario universal).
@@ -12,7 +12,7 @@ Windows (x64) y macOS (Intel + Apple Silicon, binario universal).
    Tambien puedes lanzarlo a mano con **Run workflow**.
 3. Cuando termine (unos 10-15 min la primera vez), abre la ejecucion y descarga de **Artifacts**:
    - `CloneDrums-Windows`: `CloneDrums-Windows-VST3.zip` y `CloneDrums-Windows-Standalone.zip`
-   - `CloneDrums-macOS`: `CloneDrums-macOS-VST3.zip` y `CloneDrums-macOS-Standalone.zip`
+   - `CloneDrums-macOS`: `CloneDrums-macOS-VST3.zip`, `CloneDrums-macOS-AU.zip` (para Logic Pro / GarageBand) y `CloneDrums-macOS-Standalone.zip`
 4. Para publicar una version con enlaces de descarga: crea una etiqueta, por ejemplo
    `git tag v0.1.0 && git push origin v0.1.0`. Los zips aparecen en **Releases**.
 
@@ -21,6 +21,8 @@ Windows (x64) y macOS (Intel + Apple Silicon, binario universal).
 - **Windows:** copia la carpeta `Clone Drums.vst3` a `C:\Program Files\Common Files\VST3`.
 - **macOS:** copia `Clone Drums.vst3` a `~/Library/Audio/Plug-Ins/VST3`. Si macOS lo bloquea por venir de internet,
   ejecuta en Terminal: `xattr -cr "$HOME/Library/Audio/Plug-Ins/VST3/Clone Drums.vst3"`.
+
+- **macOS, Audio Unit (Logic Pro, GarageBand):** copia `Clone Drums.component` a `~/Library/Audio/Plug-Ins/Components`.
 
 Despues, en Ableton Live: Preferences > Plug-ins > activar VST3 y pulsar **Rescan**.
 Aparece como instrumento. La version Standalone sirve para probarlo sin Ableton.
@@ -32,3 +34,10 @@ Aparece como instrumento. La version Standalone sirve para probarlo sin Ableton.
     cmake --build build --config Release
 
 En local el plugin se copia solo a la carpeta de plugins; en GitHub Actions esa copia se desactiva.
+
+## Compatibilidad con DAW
+
+- **VST3** (Windows y Mac): Ableton Live, FL Studio, Cubase/Nuendo, Bitwig, Reaper, Studio One, Reason, Waveform y cualquier DAW con VST3.
+- **AU** (solo Mac): Logic Pro, GarageBand, MainStage.
+- **Pro Tools** necesita formato AAX (requiere el SDK y la firma de Avid): no incluido.
+- Si un DAW no acepta arrastrar archivos desde el plugin, usa los botones **Export MIDI**, **Export WAV** y **Export all**.
