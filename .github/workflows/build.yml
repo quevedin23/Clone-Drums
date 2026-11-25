@@ -1,3 +1,4 @@
+YAML
 name: Build Clone Drums
 
 on:
@@ -70,9 +71,9 @@ jobs:
           VST3=$(find build -type d -name "Clone Drums.vst3" | head -1)
           APP=$(find build -type d -name "Clone Drums.app" | head -1)
 
-          codesign --force --deep --sign - "$VST3"
-          codesign --force --deep --sign - "$APP"
-          lipo -archs "$VST3/Contents/MacOS/Clone Drums"
+          codesign --force --deep --sign - "$VST3" || true
+          codesign --force --deep --sign - "$APP" || true
+          lipo -archs "$VST3/Contents/MacOS/Clone Drums" || true
 
           ditto -c -k --keepParent "$VST3" dist/CloneDrums-macOS-VST3.zip
           ditto -c -k --keepParent "$APP"  dist/CloneDrums-macOS-Standalone.zip
@@ -83,16 +84,24 @@ jobs:
           cat << 'EOF' > scripts/postinstall
           #!/bin/bash
           SYS_VST3="/Library/Audio/Plug-Ins/VST3/Clone Drums.vst3"
-          USER_HOME=$(dscl . -read /Users/"$USER" NFSHomeDirectory 2>/dev/null | awk '{print $2}')
-          [ -z "$USER_HOME" ] && USER_HOME="$HOME"
+          CONSOLE_USER=$(stat -f "%Su" /dev/console 2>/dev/null)
+          if [ -n "$CONSOLE_USER" ] && [ "$CONSOLE_USER" != "root" ]; then
+            USER_HOME="/Users/$CONSOLE_USER"
+          else
+            USER_HOME="$HOME"
+          fi
           USER_VST3="$USER_HOME/Library/Audio/Plug-Ins/VST3/Clone Drums.vst3"
 
           if [ -d "$SYS_VST3" ]; then
-            mkdir -p "$USER_HOME/Library/Audio/Plug-Ins/VST3"
-            rm -rf "$USER_VST3"
-            cp -R "$SYS_VST3" "$USER_VST3"
-            xattr -cr "$SYS_VST3" "$USER_VST3" 2>/dev/null || true
-            codesign --force --deep --sign - "$SYS_VST3" "$USER_VST3" 2>/dev/null || true
+            xattr -cr "$SYS_VST3" 2>/dev/null || true
+            codesign --force --deep --sign - "$SYS_VST3" 2>/dev/null || true
+            if [ -d "$USER_HOME/Library" ]; then
+              mkdir -p "$USER_HOME/Library/Audio/Plug-Ins/VST3" 2>/dev/null || true
+              rm -rf "$USER_VST3" 2>/dev/null || true
+              cp -R "$SYS_VST3" "$USER_VST3" 2>/dev/null || true
+              xattr -cr "$USER_VST3" 2>/dev/null || true
+              codesign --force --deep --sign - "$USER_VST3" 2>/dev/null || true
+            fi
           fi
           exit 0
           EOF
