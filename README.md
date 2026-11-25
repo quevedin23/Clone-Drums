@@ -1,0 +1,34 @@
+# Clone Drums
+
+Plugin VST3 que clona la base ritmica de cualquier track: detecta los golpes, extrae un one-shot por elemento
+(kick, snare, clap, hat, open hat, perc) y genera un mapa MIDI arrastrable al arrangement.
+
+Windows (x64) y macOS (Intel + Apple Silicon, binario universal).
+
+## Compilar con GitHub (sin instalar nada)
+
+1. Sube este proyecto a un repositorio de GitHub (rama `main`).
+2. Entra en la pestana **Actions**: el flujo "Build Clone Drums" arranca solo con cada push.
+   Tambien puedes lanzarlo a mano con **Run workflow**.
+3. Cuando termine (unos 10-15 min la primera vez), abre la ejecucion y descarga de **Artifacts**:
+   - `CloneDrums-Windows`: `CloneDrums-Windows-VST3.zip` y `CloneDrums-Windows-Standalone.zip`
+   - `CloneDrums-macOS`: `CloneDrums-macOS-VST3.zip` y `CloneDrums-macOS-Standalone.zip`
+4. Para publicar una version con enlaces de descarga: crea una etiqueta, por ejemplo
+   `git tag v0.1.0 && git push origin v0.1.0`. Los zips aparecen en **Releases**.
+
+## Instalar el VST3
+
+- **Windows:** copia la carpeta `Clone Drums.vst3` a `C:\Program Files\Common Files\VST3`.
+- **macOS:** copia `Clone Drums.vst3` a `~/Library/Audio/Plug-Ins/VST3`. Si macOS lo bloquea por venir de internet,
+  ejecuta en Terminal: `xattr -cr "$HOME/Library/Audio/Plug-Ins/VST3/Clone Drums.vst3"`.
+
+Despues, en Ableton Live: Preferences > Plug-ins > activar VST3 y pulsar **Rescan**.
+Aparece como instrumento. La version Standalone sirve para probarlo sin Ableton.
+
+## Compilar en local
+
+    cmake -B build -DCMAKE_BUILD_TYPE=Release        # macOS
+    cmake -B build -G "Visual Studio 17 2022" -A x64 # Windows
+    cmake --build build --config Release
+
+En local el plugin se copia solo a la carpeta de plugins; en GitHub Actions esa copia se desactiva.
