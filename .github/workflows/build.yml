@@ -1,3 +1,4 @@
+YAML
 name: Build Clone Drums
 
 on:
@@ -34,7 +35,7 @@ jobs:
       - name: Build
         run: cmake --build build --config Release --parallel 4
 
-      - name: Package (Windows)
+      - name: Package & Installer (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
@@ -44,7 +45,26 @@ jobs:
           Compress-Archive -Path $vst3.FullName -DestinationPath dist/CloneDrums-Windows-VST3.zip
           Compress-Archive -Path $exe.FullName  -DestinationPath dist/CloneDrums-Windows-Standalone.zip
 
-      - name: Package (macOS)
+          @"
+          [Setup]
+          AppName=Clone Drums
+          AppVersion=1.0.0
+          DefaultDirName={autopf}\Clone Drums
+          OutputBaseFilename=CloneDrums-Windows-Installer
+          OutputDir=dist
+          Compression=lzma
+          SolidCompression=yes
+
+          [Files]
+          Source: "$($vst3.FullName)\*"; DestDir: "{commoncf}\VST3\Clone Drums.vst3"; Flags: ignoreversion recursesubdirs createallsubdirs
+          Source: "$($exe.FullName)"; DestDir: "{app}"; Flags: ignoreversion
+
+          [Icons]
+          Name: "{autoprograms}\Clone Drums"; Filename: "{app}\Clone Drums.exe"
+          "@ | Out-File -FilePath installer.iss -Encoding utf8
+          iscc installer.iss
+
+      - name: Package & Installer (macOS)
         if: runner.os == 'macOS'
         run: |
           mkdir -p dist
@@ -58,10 +78,20 @@ jobs:
           ditto -c -k --keepParent "$VST3" dist/CloneDrums-macOS-VST3.zip
           ditto -c -k --keepParent "$APP"  dist/CloneDrums-macOS-Standalone.zip
 
+          mkdir -p pkg_root/Library/Audio/Plug-Ins/VST3
+          mkdir -p pkg_root/Applications
+          cp -R "$VST3" "pkg_root/Library/Audio/Plug-Ins/VST3/"
+          cp -R "$APP" "pkg_root/Applications/"
+          pkgbuild --root pkg_root \
+            --identifier com.clonedrums.pkg \
+            --version 1.0.0 \
+            --install-location / \
+            "dist/CloneDrums-macOS-Installer.pkg"
+
       - uses: actions/upload-artifact@v4
         with:
           name: CloneDrums-${{ matrix.name }}
-          path: dist/*.zip
+          path: dist/*
 
   release:
     name: Publicar release
@@ -78,4 +108,4 @@ jobs:
           path: dist
       - uses: softprops/action-gh-release@v2
         with:
-          files: dist/*.zip
+          files: dist/*
