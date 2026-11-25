@@ -17,7 +17,7 @@ jobs:
         include:
           - os: windows-2022
             name: Windows
-          - os: macos-14          # runner Apple Silicon; el binario sale universal (arm64 + x86_64)
+          - os: macos-latest          # runner Apple Silicon; el binario sale universal (arm64 + x86_64)
             name: macOS
 
     steps:
