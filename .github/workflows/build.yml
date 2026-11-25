@@ -63,7 +63,7 @@ jobs:
           "@ | Out-File -FilePath installer.iss -Encoding utf8
           iscc installer.iss
 
-- name: Package & Installer (macOS)
+      - name: Package & Installer (macOS)
         if: runner.os == 'macOS'
         run: |
           mkdir -p dist pkg_root/Library/Audio/Plug-Ins/VST3 pkg_root/Applications scripts
