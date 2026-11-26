@@ -1,6 +1,14 @@
 #pragma once
 #include "PluginProcessor.h"
 
+// Perillas con arco de color (el color es el del elemento seleccionado)
+class KnobLookAndFeel : public juce::LookAndFeel_V4
+{
+public:
+    void drawRotarySlider (juce::Graphics&, int x, int y, int width, int height, float sliderPos,
+                           float startAngle, float endAngle, juce::Slider&) override;
+};
+
 class DrumClonerEditor : public juce::AudioProcessorEditor,
                          public juce::FileDragAndDropTarget,
                          private juce::Timer
@@ -17,19 +25,26 @@ public:
 
 private:
     class Backdrop;   // fondo negro con los discos de cristal animados
-    class Panels;     // paneles, pads, ondas y mapa MIDI (se dibuja una vez y se cachea)
+    class Panels;     // paneles, pads, ondas, perillas (rotulos) y mapa MIDI (cacheado)
     class Playhead;   // cursor de la preescucha del mapa MIDI
 
     void timerCallback() override;
+    void syncKnobs();
+    void onKnob (int index);
+    void restartPreviewIfPlaying();
 
     DrumClonerProcessor& proc;
+    KnobLookAndFeel knobLnf;   // declarado antes que las perillas: se destruye despues
     std::unique_ptr<Backdrop> backdrop;
     std::unique_ptr<Panels> panels;
     std::unique_ptr<Playhead> playhead;
 
-    juce::TextButton browse { "Browse" }, reclone { "Re-clone" }, halve { "BPM /2" }, dbl { "BPM x2" },
-                     play { "Play" }, exportMidi { "Export MIDI" }, exportWav { "Export WAV" }, exportAll { "Export all" };
-    juce::Slider sens;
+    juce::TextButton browse { "Browse" }, reclone { "Re-clone" },
+                     pencil { "Edit" }, play { "Play" }, halve { "/2" }, dbl { "x2" },
+                     prevPat { "<" }, nextPat { ">" }, leftArrow { "<" }, rightArrow { ">" }, exportMidi { "Export MIDI" },
+                     midBtn { "M" }, sideBtn { "S" }, exportWav { "Export WAV" }, exportAll { "Export all" };
+    std::array<juce::Slider, 8> knobs;
+    juce::Slider sens, outSlider;
     juce::ToggleButton quant { "Quantize 1/16" };
     std::unique_ptr<juce::FileChooser> chooser;
 
