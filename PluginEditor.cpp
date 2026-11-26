@@ -5,14 +5,25 @@ using juce::Rectangle;
 
 namespace
 {
-const Rectangle<int> kSrc (20, 72, 960, 170), kLegend (20, 248, 960, 20), kDetail (510, 280, 470, 250), kMidi (20, 550, 960, 130);
+constexpr double kViewBeats = 8.0;   // el mapa MIDI muestra 2 compases (8 pulsos)
 
-Rectangle<int> padRect (int t) { return { 20 + (t % 3) * 160, 280 + (t / 3) * 130, 150, 120 }; }
+const Rectangle<int> kSrc (20, 72, 960, 150), kLegend (20, 234, 960, 20), kDetail (510, 266, 470, 290), kMidi (20, 568, 960, 108);
 
-Rectangle<int> midiGrid()
+Rectangle<int> slotRect (int row, int col) { return { 62 + col * 108, 266 + row * 74, 102, 68 }; }
+Rectangle<int> bankRect (int i)            { return { 20, 266 + i * 74, 34, 68 }; }          // 0 = D (arriba) ... 3 = A (abajo)
+Rectangle<int> midiGrid()                  { return { kMidi.getX() + 40, kMidi.getY() + 38, kMidi.getWidth() - 80, 66 }; }
+Rectangle<int> knobRect (int i)            { return { kDetail.getX() + 16 + (int) ((float) i * 54.75f) + 4, kDetail.getY() + 152, 46, 46 }; }
+
+int typeForNote (int note)
 {
-    const int laneH = (kMidi.getHeight() - 36) / dc::NumTypes;
-    return { kMidi.getX() + 100, kMidi.getY() + 30, kMidi.getWidth() - 112, laneH * dc::NumTypes };
+    for (int t = 0; t < dc::NumTypes; ++t) if (dc::drumNote (t) == note) return t;
+    return -1;
+}
+
+juce::String noteLabel (int note)
+{
+    static const char* n[] = { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" };
+    return juce::String (n[note % 12]) + juce::String (note / 12 - 2);
 }
 
 //==============================================================================
@@ -94,6 +105,40 @@ float thumbAmp (const dc::Kit& k, int px, int pxTotal)
 } // namespace
 
 //==============================================================================
+void KnobLookAndFeel::drawRotarySlider (juce::Graphics& g, int x, int y, int w, int h, float pos,
+                                        float startAngle, float endAngle, juce::Slider& s)
+{
+    const auto b = Rectangle<float> ((float) x, (float) y, (float) w, (float) h).reduced (3.0f);
+    const float r = std::min (b.getWidth(), b.getHeight()) * 0.5f, cx = b.getCentreX(), cy = b.getCentreY();
+    const float ang = startAngle + pos * (endAngle - startAngle);
+    const auto c = s.findColour (juce::Slider::rotarySliderFillColourId);
+    const bool bipolar = (bool) s.getProperties().getWithDefault ("bipolar", false);
+    const float a0 = bipolar ? (startAngle + endAngle) * 0.5f : startAngle;
+
+    juce::Path track;
+    track.addCentredArc (cx, cy, r, r, 0.0f, startAngle, endAngle, true);
+    g.setColour (juce::Colours::white.withAlpha (0.14f));
+    g.strokePath (track, juce::PathStrokeType (3.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+
+    juce::Path val;
+    val.addCentredArc (cx, cy, r, r, 0.0f, std::min (a0, ang), std::max (a0, ang), true);
+    g.setColour (c.withAlpha (0.25f));
+    g.strokePath (val, juce::PathStrokeType (6.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+    g.setColour (c);
+    g.strokePath (val, juce::PathStrokeType (3.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+
+    const float br = r - 6.0f;
+    g.setGradientFill (juce::ColourGradient (juce::Colour (0xff3a3f4a), cx, cy - br, juce::Colour (0xff15171c), cx, cy + br, false));
+    g.fillEllipse (cx - br, cy - br, br * 2.0f, br * 2.0f);
+    g.setColour (juce::Colours::white.withAlpha (0.18f));
+    g.drawEllipse (cx - br, cy - br, br * 2.0f, br * 2.0f, 1.0f);
+
+    g.setColour (juce::Colours::white);
+    g.drawLine (cx + std::sin (ang) * br * 0.3f, cy - std::cos (ang) * br * 0.3f,
+                cx + std::sin (ang) * (br - 3.0f), cy - std::cos (ang) * (br - 3.0f), 2.0f);
+}
+
+//==============================================================================
 // Fondo: negro con los tres discos de cristal flotando cada uno a su ritmo + destello de reflejos
 class DrumClonerEditor::Backdrop : public juce::Component
 {
@@ -140,7 +185,6 @@ public:
             g.setOpacity (0.95f);
             g.drawImageTransformed (img.getClippedImage (area), tr, false);
 
-            // destello que recorre el cristal (solo sobre las zonas brillantes)
             g.saveState();
             g.reduceClipRegion (mask.getClippedImage (area), tr);
             juce::ColourGradient grad (juce::Colours::white.withAlpha (0.0f), sweepX - 110.0f, 0.0f,
@@ -157,28 +201,6 @@ private:
 };
 
 //==============================================================================
-class DrumClonerEditor::Playhead : public juce::Component
-{
-public:
-    explicit Playhead (DrumClonerProcessor& p) : proc (p) { setInterceptsMouseClicks (false, false); }
-
-    void paint (juce::Graphics& g) override
-    {
-        if (! proc.isPreviewing()) return;
-        auto k = proc.getKit();
-        if (k == nullptr || k->lengthSec <= 0.0) return;
-        const float x = (float) (proc.seqTimeUi.load() / std::max (0.5, k->lengthSec)) * (float) getWidth();
-        g.setColour (juce::Colours::white.withAlpha (0.15f));
-        g.fillRect (x - 3.0f, 0.0f, 7.0f, (float) getHeight());
-        g.setColour (juce::Colours::white.withAlpha (0.95f));
-        g.fillRect (x - 0.75f, 0.0f, 1.5f, (float) getHeight());
-    }
-
-private:
-    DrumClonerProcessor& proc;
-};
-
-//==============================================================================
 class DrumClonerEditor::Panels : public juce::Component
 {
 public:
@@ -188,13 +210,25 @@ public:
         setBufferedToImage (true);
     }
 
-    int selected = 0;
+    int selected = 0, bank = 0;
+    bool editMode = false;
+    double viewStartBeat = 0.0, startSec = 0.0;   // ventana del mapa MIDI (pulsos) y punto de inicio del play (segundos)
+    std::function<void()> onSelect;
+
+    void select (int t)
+    {
+        selected = t;
+        if (onSelect) onSelect();
+        repaint();
+    }
 
     void paint (juce::Graphics& g) override
     {
         auto kit = proc.getKit();
         const bool busy = proc.busy.load();
         const bool ready = kit != nullptr && ! busy;
+        const auto pat = proc.getPattern();
+        const double bpm = std::max (30.0, proc.bpm.load());
 
         auto panel = [&] (Rectangle<int> r)
         {
@@ -204,29 +238,47 @@ public:
             g.drawRoundedRectangle (r.toFloat().reduced (0.5f), 12.0f, 1.0f);
         };
 
-        // cabecera
-        g.setColour (juce::Colours::white);
-        g.setFont (juce::Font (juce::FontOptions (24.0f, juce::Font::bold)));
-        g.drawText ("CLONE DRUMS", 20, 20, 210, 32, juce::Justification::centredLeft);
-        g.setFont (11.0f);
-        g.setColour (juce::Colours::lightgrey);
-        g.drawText ("SENSITIVITY", 430, 20, 90, 32, juce::Justification::centredRight);
+        // ---- cabecera: logo + nombre (mas pequeno) + OUT
+        {
+            const float lx = 22.0f, ly = 22.0f;
+            g.setColour (juce::Colours::white.withAlpha (0.9f));
+            g.drawEllipse (lx, ly + 2.0f, 26.0f, 26.0f, 2.2f);               // parche
+            g.setColour (dc::drumColour (dc::Kick).withAlpha (0.95f));
+            g.drawEllipse (lx + 10.0f, ly + 6.0f, 26.0f, 26.0f, 2.2f);       // su clon
+            static const float hgt[] = { 6.0f, 12.0f, 18.0f, 11.0f, 5.0f };
+            static const int col[] = { dc::Hat, dc::Clap, dc::Snare, dc::OpenHat, dc::Perc };
+            for (int i = 0; i < 5; ++i)                                       // onda en el centro
+            {
+                g.setColour (dc::drumColour (col[i]));
+                g.fillRoundedRectangle (lx + 13.0f + (float) i * 4.5f, ly + 17.0f - hgt[i] * 0.5f, 2.4f, hgt[i], 1.2f);
+            }
+            g.setColour (juce::Colours::white);
+            g.setFont (juce::Font (juce::FontOptions (17.0f, juce::Font::bold)).withExtraKerningFactor (0.18f));
+            g.drawText ("CLONE DRUMS", 70, 20, 170, 40, juce::Justification::centredLeft);
+            g.setFont (11.0f);
+            g.setColour (juce::Colours::lightgrey);
+            g.drawText ("OUT", 618, 22, 44, 32, juce::Justification::centredRight);
+        }
 
         // ---- panel de la fuente
         panel (kSrc);
+        g.setFont (10.0f);
+        g.setColour (juce::Colours::lightgrey);
+        g.drawText ("SENSITIVITY", kSrc.getRight() - 300, kSrc.getY() + 6, 100, 20, juce::Justification::centredRight);
+
         if (! ready)
         {
             g.setColour (juce::Colours::white);
             g.setFont (juce::Font (juce::FontOptions (18.0f, juce::Font::bold)));
             g.drawText (busy ? "Analizando el track..." : "Arrastra aqui un loop, un sample o una cancion completa",
-                        kSrc.withTrimmedBottom (20), juce::Justification::centred);
+                        kSrc.withTrimmedBottom (10), juce::Justification::centred);
             g.setFont (12.0f);
             g.setColour (juce::Colours::lightgrey);
-            g.drawText ("Clone Drums copiara cada elemento de la bateria", kSrc.withTrimmedTop (30), juce::Justification::centred);
+            g.drawText ("Clone Drums copiara cada elemento de la bateria", kSrc.withTrimmedTop (36), juce::Justification::centred);
         }
         else
         {
-            const auto inner = kSrc.reduced (10, 24);
+            const auto inner = kSrc.reduced (10, 28);
             const int w = inner.getWidth();
 
             std::vector<float> base ((size_t) w);
@@ -239,7 +291,7 @@ public:
             g.strokePath (bp, juce::PathStrokeType (0.8f));
 
             static const int order[] = { dc::Hat, dc::OpenHat, dc::Perc, dc::Clap, dc::Snare, dc::Kick };
-            static const double spanSec[] = { 0.18, 0.12, 0.14, 0.12, 0.10, 0.10 };   // por tipo
+            static const double spanSec[] = { 0.18, 0.12, 0.14, 0.12, 0.10, 0.10 };
             for (int t : order)
                 for (const auto& h : kit->hits)
                 {
@@ -252,7 +304,7 @@ public:
                     drawElegant (g, smooth (a, 1), Rectangle<float> ((float) (inner.getX() + x0), (float) inner.getY(), (float) segW, (float) inner.getHeight()),
                                  dc::drumColour (t), false);
                     g.setColour (dc::drumColour (t));
-                    g.fillRect (inner.getX() + x0, kSrc.getY() + 8, 2, 8);
+                    g.fillRect (inner.getX() + x0, kSrc.getY() + 22, 2, 5);
                 }
 
             g.setColour (juce::Colours::lightgrey);
@@ -268,10 +320,12 @@ public:
             g.setFont (11.0f);
             for (int t = 0; t < dc::NumTypes; ++t)
             {
+                int cnt = 0;
+                for (const auto& h : pat) cnt += (h.type == t);
                 g.setColour (dc::drumColour (t));
                 g.fillEllipse ((float) x, (float) kLegend.getY() + 6.0f, 8.0f, 8.0f);
                 g.setColour (juce::Colours::lightgrey);
-                g.drawText (juce::String (dc::drumName (t)).toUpperCase() + "  " + juce::String (kit->count (t)), x + 14, kLegend.getY(), 110, 20,
+                g.drawText (juce::String (dc::drumName (t)).toUpperCase() + "  " + juce::String (cnt), x + 14, kLegend.getY(), 110, 20,
                             juce::Justification::centredLeft);
                 x += 120;
             }
@@ -283,108 +337,162 @@ public:
             g.drawText ("LOS ELEMENTOS DE LA BATERIA APARECEN AQUI TRAS EL ANALISIS", kLegend, juce::Justification::centredLeft);
         }
 
-        // ---- pads (solo existen tras el analisis)
-        for (int t = 0; t < dc::NumTypes; ++t)
+        // ---- bancos A-D
+        static const char* bankNames[] = { "D", "C", "B", "A" };
+        for (int i = 0; i < 4; ++i)
         {
-            const auto r = padRect (t);
-            const bool valid = ready && kit->shots[(size_t) t].valid;
-            if (valid)
-            {
-                const auto c = dc::drumColour (t);
-                g.setColour (c.withAlpha (0.20f));
-                g.fillRoundedRectangle (r.toFloat(), 12.0f);
-                g.setColour (t == selected ? c : juce::Colours::white.withAlpha (0.14f));
-                g.drawRoundedRectangle (r.toFloat().reduced (1.0f), 12.0f, t == selected ? 2.0f : 1.0f);
-                const auto wr = r.reduced (10, 32);
-                drawElegant (g, ampFromBuffer (kit->shots[(size_t) t].audio, wr.getWidth()), wr.toFloat(), c, true);
-                g.setColour (juce::Colours::white);
-                g.setFont (12.0f);
-                g.drawText (juce::String (dc::drumName (t)).toUpperCase(), r.reduced (12, 8), juce::Justification::topLeft);
-                g.setColour (juce::Colours::lightgrey);
-                g.drawText (dc::noteName (t), r.reduced (12, 8), juce::Justification::topRight);
-            }
-            else
-            {
-                g.setColour (juce::Colour (5, 5, 7).withAlpha (0.40f));
-                g.fillRoundedRectangle (r.toFloat(), 12.0f);
-                g.setColour (juce::Colours::white.withAlpha (0.14f));
-                g.drawRoundedRectangle (r.toFloat().reduced (0.5f), 12.0f, 1.0f);
-                if (ready)
+            const auto r = bankRect (i);
+            const bool on = (3 - i) == bank;
+            g.setColour (juce::Colour (5, 5, 7).withAlpha (0.58f));
+            g.fillRoundedRectangle (r.toFloat(), 10.0f);
+            g.setColour (on ? juce::Colours::white : juce::Colours::white.withAlpha (0.14f));
+            g.drawRoundedRectangle (r.toFloat().reduced (1.0f), 10.0f, on ? 2.0f : 1.0f);
+            g.setColour (juce::Colours::white);
+            g.setFont (juce::Font (juce::FontOptions (12.0f, juce::Font::bold)));
+            g.drawText (bankNames[i], r.withHeight (26), juce::Justification::centred);
+            for (int rr = 0; rr < 4; ++rr)                                     // mini mapa del banco
+                for (int cc = 0; cc < 4; ++cc)
                 {
-                    g.setColour (juce::Colours::grey);
-                    g.setFont (11.0f);
-                    g.drawText (juce::String (dc::drumName (t)).toUpperCase() + " - no detectado", r, juce::Justification::centred);
+                    const int t = typeForNote (36 + (3 - i) * 16 + (3 - rr) * 4 + cc);
+                    g.setColour (ready && t >= 0 ? dc::drumColour (t) : juce::Colour (0xff2c303a));
+                    g.fillRoundedRectangle ((float) (r.getX() + 6 + cc * 6), (float) (r.getY() + 28 + rr * 6), 4.5f, 4.5f, 1.0f);
                 }
-            }
         }
 
-        // ---- detalle del one-shot seleccionado
+        // ---- pads 4x4 (los elementos solo existen tras el analisis)
+        for (int row = 0; row < 4; ++row)
+            for (int col = 0; col < 4; ++col)
+            {
+                const int note = 36 + bank * 16 + (3 - row) * 4 + col;
+                const int t = typeForNote (note);
+                const auto r = slotRect (row, col);
+                const auto buf = (ready && t >= 0) ? proc.getRendered (t) : nullptr;
+                if (buf != nullptr)
+                {
+                    const auto c = dc::drumColour (t);
+                    g.setColour (c.withAlpha (0.20f));
+                    g.fillRoundedRectangle (r.toFloat(), 10.0f);
+                    g.setColour (t == selected ? c : juce::Colours::white.withAlpha (0.14f));
+                    g.drawRoundedRectangle (r.toFloat().reduced (1.0f), 10.0f, t == selected ? 2.0f : 1.0f);
+                    const auto wr = r.reduced (9, 22).withTrimmedTop (-2);
+                    drawElegant (g, ampFromBuffer (*buf, wr.getWidth()), wr.toFloat(), c, true);
+                    g.setColour (juce::Colours::white);
+                    g.setFont (juce::Font (juce::FontOptions (11.0f, juce::Font::bold)));
+                    g.drawText (juce::String (dc::drumName (t)).toUpperCase(), r.reduced (9, 6), juce::Justification::topLeft);
+                    g.setColour (juce::Colours::lightgrey);
+                    g.setFont (10.0f);
+                    g.drawText (noteLabel (note), r.reduced (9, 6), juce::Justification::topRight);
+                }
+                else
+                {
+                    g.setColour (juce::Colour (5, 5, 7).withAlpha (0.40f));
+                    g.fillRoundedRectangle (r.toFloat(), 10.0f);
+                    g.setColour (juce::Colours::white.withAlpha (0.12f));
+                    g.drawRoundedRectangle (r.toFloat().reduced (0.5f), 10.0f, 1.0f);
+                    g.setColour (juce::Colours::lightgrey);
+                    g.setFont (10.0f);
+                    g.drawText (noteLabel (note), r.reduced (9, 6), juce::Justification::topRight);
+                    g.setColour (juce::Colour (0xff8d95a5));
+                    g.setFont (18.0f);
+                    g.drawText (ready && t >= 0 ? "-" : "+", r, juce::Justification::centred);
+                }
+            }
+
+        // ---- panel de detalle: onda grande, rotulos de perillas
         panel (kDetail);
-        if (ready && kit->shots[(size_t) selected].valid)
+        const auto sel = ready ? proc.getRendered (selected) : nullptr;
+        if (sel != nullptr)
         {
-            const auto& s = kit->shots[(size_t) selected].audio;
             const auto c = dc::drumColour (selected);
             g.setColour (c);
-            g.fillEllipse ((float) kDetail.getX() + 16.0f, (float) kDetail.getY() + 18.0f, 10.0f, 10.0f);
+            g.fillEllipse ((float) kDetail.getX() + 16.0f, (float) kDetail.getY() + 17.0f, 10.0f, 10.0f);
             g.setColour (juce::Colours::white);
-            g.setFont (juce::Font (juce::FontOptions (20.0f, juce::Font::bold)));
-            g.drawText (dc::drumName (selected), kDetail.getX() + 34, kDetail.getY() + 10, 240, 26, juce::Justification::centredLeft);
+            g.setFont (juce::Font (juce::FontOptions (19.0f, juce::Font::bold)));
+            g.drawText (dc::drumName (selected), kDetail.getX() + 34, kDetail.getY() + 9, 240, 26, juce::Justification::centredLeft);
 
-            const Rectangle<int> wr (kDetail.getX() + 16, kDetail.getY() + 46, kDetail.getWidth() - 32, 124);
-            drawElegant (g, ampFromBuffer (s, wr.getWidth()), wr.toFloat(), c, true);
+            const Rectangle<int> wr (kDetail.getX() + 16, kDetail.getY() + 44, kDetail.getWidth() - 32, 80);
+            g.setColour (juce::Colour (0xff0b0c10).withAlpha (0.7f));
+            g.fillRoundedRectangle (wr.toFloat().expanded (4.0f, 3.0f), 8.0f);
+            drawElegant (g, ampFromBuffer (*sel, wr.getWidth()), wr.toFloat(), c, true);
 
             g.setColour (juce::Colours::lightgrey);
             g.setFont (12.0f);
-            g.drawText (juce::String (juce::roundToInt (s.getNumSamples() * 1000.0 / kit->sampleRate)) + " ms   |   stereo   |   "
-                        + dc::noteName (selected) + " / nota " + juce::String (dc::drumNote (selected))
-                        + "   |   " + juce::String ((int) kit->count (selected)) + " golpes",
-                        kDetail.getX() + 16, kDetail.getY() + 174, 440, 18, juce::Justification::centredLeft);
-            g.drawText ("Arrastra este panel o un pad a tu DAW para obtener el one-shot (.wav)",
-                        kDetail.getX() + 16, kDetail.getY() + 192, 440, 18, juce::Justification::centredLeft);
+            g.drawText (juce::String (juce::roundToInt (sel->getNumSamples() * 1000.0 / kit->sampleRate)) + " ms   |   stereo   |   "
+                        + dc::noteName (selected) + " / nota " + juce::String (dc::drumNote (selected)),
+                        kDetail.getX() + 16, kDetail.getY() + 130, 440, 18, juce::Justification::centredLeft);
+
+            static const char* names[] = { "CLEAN", "GAIN", "PAN", "TUNE", "ATTACK", "FADE", "HP", "LP" };
+            g.setFont (juce::Font (juce::FontOptions (10.0f, juce::Font::bold)).withExtraKerningFactor (0.1f));
+            for (int i = 0; i < 8; ++i)
+            {
+                const auto kr = knobRect (i);
+                g.drawText (names[i], kr.getCentreX() - 28, kr.getBottom() + 6, 56, 14, juce::Justification::centred);
+            }
+            g.setFont (11.0f);
+            g.drawText ("Arrastra el panel o un pad a tu DAW para obtener el one-shot (.wav)",
+                        kDetail.getX() + 16, kDetail.getBottom() - 62, 440, 18, juce::Justification::centredLeft);
         }
         else
         {
             g.setColour (juce::Colours::lightgrey);
             g.setFont (13.0f);
-            g.drawText ("Aqui aparece la onda de cada one-shot", kDetail, juce::Justification::centred);
+            g.drawText ("Aqui aparecen la onda y las perillas de cada one-shot", kDetail, juce::Justification::centred);
         }
 
-        // ---- mapa MIDI
+        // ---- mapa MIDI compacto
         panel (kMidi);
+        const double totalBeats = ready ? kit->lengthSec * bpm / 60.0 : 0.0;
+        const int nPatterns = std::max (1, (int) std::ceil (totalBeats / kViewBeats));
+        const int curPattern = juce::jlimit (1, nPatterns, (int) std::floor (viewStartBeat / kViewBeats) + 1);
+
+        g.setColour (juce::Colours::white.withAlpha (0.10f));
+        g.fillRoundedRectangle ((float) kMidi.getX() + 130.0f, (float) kMidi.getY() + 6.0f, 92.0f, 24.0f, 7.0f);
         g.setColour (juce::Colours::white);
         g.setFont (juce::Font (juce::FontOptions (12.0f, juce::Font::bold)));
-        g.drawText ("MIDI MAP   " + (ready ? juce::String (proc.bpm.load(), 1) + " BPM" : juce::String()),
-                    kMidi.getX() + 14, kMidi.getY() + 4, 220, 22, juce::Justification::centredLeft);
+        g.drawText (ready ? juce::String (bpm, 1) + " BPM" : juce::String ("-- BPM"), kMidi.getX() + 130, kMidi.getY() + 6, 92, 24, juce::Justification::centred);
+        g.drawText (ready ? "Pattern " + juce::String (curPattern) + " de " + juce::String (nPatterns) + "   2 compases" : juce::String ("Pattern -"),
+                    kMidi.getX() + 372, kMidi.getY() + 6, 190, 24, juce::Justification::centred);
         g.setColour (juce::Colours::lightgrey);
         g.setFont (11.0f);
-        g.drawText (ready ? "Pulsa Play para escucharlo y arrastralo al arrangement" : "El mapa MIDI aparece aqui tras el analisis",
-                    kMidi.getRight() - 440, kMidi.getY() + 4, 428, 22, juce::Justification::centredRight);
+        g.drawText (ready ? (editMode ? "Modo edicion: clic = poner/quitar nota" : "Clic = punto de inicio   |   arrastra al arrangement") : "El mapa MIDI aparece aqui tras el analisis",
+                    kMidi.getX() + 746, kMidi.getY() + 6, 204, 24, juce::Justification::centredRight);
 
         const auto grid = midiGrid();
         const int laneH = grid.getHeight() / dc::NumTypes;
+        g.setColour (juce::Colour (0xff0b0c10).withAlpha (0.55f));
+        g.fillRoundedRectangle (grid.toFloat().expanded (2.0f), 8.0f);
         for (int t = 0; t < dc::NumTypes; ++t)
         {
-            g.setColour (juce::Colours::white.withAlpha (t % 2 ? 0.05f : 0.02f));
+            g.setColour (juce::Colours::white.withAlpha (t % 2 ? 0.045f : 0.015f));
             g.fillRect (grid.getX(), grid.getY() + t * laneH, grid.getWidth(), laneH);
-            g.setColour (ready ? dc::drumColour (t).brighter (0.2f) : juce::Colours::grey);
-            g.setFont (10.0f);
-            g.drawText (juce::String (dc::drumName (t)).toUpperCase(), kMidi.getX() + 14, grid.getY() + t * laneH, 84, laneH, juce::Justification::centredLeft);
         }
         if (ready)
         {
-            const double beat = 60.0 / std::max (30.0, proc.bpm.load());
-            int i = 0;
-            for (double tt = 0; tt < kit->lengthSec && i < 600; tt += beat, ++i)
+            for (int b = 0; b <= (int) kViewBeats; ++b)
             {
-                g.setColour (juce::Colours::white.withAlpha (i % 4 == 0 ? 0.14f : 0.05f));
-                g.drawVerticalLine (grid.getX() + (int) (tt / kit->lengthSec * grid.getWidth()), (float) grid.getY(), (float) grid.getBottom());
+                g.setColour (juce::Colours::white.withAlpha (b % 4 == 0 ? 0.24f : 0.08f));
+                g.drawVerticalLine (grid.getX() + (int) ((double) b / kViewBeats * grid.getWidth()), (float) grid.getY(), (float) grid.getBottom());
             }
-            for (const auto& h : kit->hits)
+            const bool q = proc.quantize.load();
+            for (const auto& h : pat)
             {
-                g.setColour (dc::drumColour (h.type).withAlpha (0.92f));
-                g.fillRoundedRectangle ((float) grid.getX() + (float) (h.time / kit->lengthSec * grid.getWidth()),
+                double beat = h.time * bpm / 60.0;
+                if (q) beat = std::round (beat * 4.0) / 4.0;
+                if (beat < viewStartBeat || beat >= viewStartBeat + kViewBeats) continue;
+                g.setColour (dc::drumColour (h.type).withAlpha (0.55f + 0.45f * h.strength));
+                g.fillRoundedRectangle ((float) grid.getX() + (float) ((beat - viewStartBeat) / kViewBeats * grid.getWidth()),
                                         (float) (grid.getY() + h.type * laneH + 2),
-                                        std::max (3.0f, (float) (0.045 / kit->lengthSec * grid.getWidth())), (float) (laneH - 4), 2.0f);
+                                        (float) grid.getWidth() / 32.0f * 0.7f, (float) (laneH - 4), 2.0f);
+            }
+            const double sb = startSec * bpm / 60.0;     // marcador del punto de inicio
+            if (sb >= viewStartBeat && sb < viewStartBeat + kViewBeats)
+            {
+                const float sx = (float) grid.getX() + (float) ((sb - viewStartBeat) / kViewBeats * grid.getWidth());
+                g.setColour (juce::Colours::white.withAlpha (0.85f));
+                g.drawVerticalLine ((int) sx, (float) grid.getY(), (float) grid.getBottom());
+                juce::Path tri;
+                tri.addTriangle (sx - 4.0f, (float) grid.getY() - 6.0f, sx + 4.0f, (float) grid.getY() - 6.0f, sx, (float) grid.getY());
+                g.fillPath (tri);
             }
         }
     }
@@ -396,41 +504,94 @@ public:
         const auto p = e.getPosition();
         auto kit = proc.getKit();
 
-        for (int t = 0; t < dc::NumTypes; ++t)
-            if (padRect (t).contains (p) && kit != nullptr && kit->shots[(size_t) t].valid)
+        for (int i = 0; i < 4; ++i)
+            if (bankRect (i).contains (p)) { bank = 3 - i; repaint(); return; }
+
+        for (int row = 0; row < 4; ++row)
+            for (int col = 0; col < 4; ++col)
             {
-                selected = t;
-                dragKind = DragKind::shot;
-                dragType = t;
-                previewNote = dc::drumNote (t);
-                proc.keyState.noteOn (1, previewNote, 1.0f);   // preescucha del pad
-                repaint();
-                return;
+                const int t = typeForNote (36 + bank * 16 + (3 - row) * 4 + col);
+                if (slotRect (row, col).contains (p) && t >= 0 && kit != nullptr && proc.getRendered (t) != nullptr)
+                {
+                    select (t);
+                    dragKind = DragKind::shot;
+                    dragType = t;
+                    previewNote = dc::drumNote (t);
+                    proc.keyState.noteOn (1, previewNote, 1.0f);   // preescucha del pad
+                    return;
+                }
             }
-        if (kDetail.contains (p) && kit != nullptr && kit->shots[(size_t) selected].valid) { dragKind = DragKind::shot; dragType = selected; }
-        else if (kMidi.contains (p) && kit != nullptr && ! kit->hits.empty())              dragKind = DragKind::midi;
+        if (kDetail.contains (p) && kit != nullptr && proc.getRendered (selected) != nullptr) { dragKind = DragKind::shot; dragType = selected; }
+        else if (midiGrid().contains (p) && kit != nullptr)                                     dragKind = DragKind::midi;
     }
 
     void mouseDrag (const juce::MouseEvent& e) override
     {
         if (dragKind == DragKind::none || dragStarted || e.getDistanceFromDragStart() < 8) return;
+        if (dragKind == DragKind::midi && editMode) return;   // en modo edicion no se arrastra
         dragStarted = true;
         const auto f = (dragKind == DragKind::shot) ? proc.exportOneShot (dragType) : proc.exportMidi();
         if (f.existsAsFile())
             juce::DragAndDropContainer::performExternalDragDropOfFiles ({ f.getFullPathName() }, false, this);
     }
 
-    void mouseUp (const juce::MouseEvent&) override
+    void mouseUp (const juce::MouseEvent& e) override
     {
         if (previewNote >= 0) { proc.keyState.noteOff (1, previewNote, 0.0f); previewNote = -1; }
+        if (dragKind == DragKind::midi && ! dragStarted && midiGrid().contains (e.getPosition())) gridClick (e.getPosition());
         dragKind = DragKind::none;
     }
 
 private:
+    // clic en el mapa MIDI: fija el punto de inicio del play o (modo edicion) pone/quita una nota
+    void gridClick (juce::Point<int> p)
+    {
+        const auto g = midiGrid();
+        const double bpm = std::max (30.0, proc.bpm.load());
+        double beat = viewStartBeat + (double) (p.x - g.getX()) / (double) g.getWidth() * kViewBeats;
+        beat = std::max (0.0, std::round (beat * 4.0) / 4.0);     // se ajusta a 1/16
+        const double sec = beat * 60.0 / bpm;
+
+        if (editMode)
+        {
+            const int laneH = g.getHeight() / dc::NumTypes;
+            const int lane = juce::jlimit (0, dc::NumTypes - 1, (p.y - g.getY()) / laneH);
+            if (! proc.removeHitNear (lane, sec, 0.2 * 60.0 / bpm)) proc.addHit (lane, sec, 0.8f);
+        }
+        else
+            startSec = sec;
+
+        if (proc.isPreviewing()) proc.startPreview (startSec);
+        repaint();
+    }
+
     DrumClonerProcessor& proc;
     enum class DragKind { none, shot, midi } dragKind = DragKind::none;
     int previewNote = -1, dragType = 0;
     bool dragStarted = false;
+};
+
+//==============================================================================
+class DrumClonerEditor::Playhead : public juce::Component
+{
+public:
+    Playhead (DrumClonerProcessor& p, Panels& pn) : proc (p), panels (pn) { setInterceptsMouseClicks (false, false); }
+
+    void paint (juce::Graphics& g) override
+    {
+        if (! proc.isPreviewing()) return;
+        const double beat = proc.seqTimeUi.load() * std::max (30.0, proc.bpm.load()) / 60.0;
+        if (beat < panels.viewStartBeat || beat >= panels.viewStartBeat + kViewBeats) return;
+        const float x = (float) ((beat - panels.viewStartBeat) / kViewBeats) * (float) getWidth();
+        g.setColour (juce::Colours::white.withAlpha (0.15f));
+        g.fillRect (x - 3.0f, 0.0f, 7.0f, (float) getHeight());
+        g.setColour (juce::Colours::white.withAlpha (0.95f));
+        g.fillRect (x - 0.75f, 0.0f, 1.5f, (float) getHeight());
+    }
+
+private:
+    DrumClonerProcessor& proc;
+    Panels& panels;
 };
 
 //==============================================================================
@@ -439,23 +600,31 @@ DrumClonerEditor::DrumClonerEditor (DrumClonerProcessor& p)
 {
     backdrop = std::make_unique<Backdrop>();
     panels = std::make_unique<Panels> (proc);
-    playhead = std::make_unique<Playhead> (proc);
+    playhead = std::make_unique<Playhead> (proc, *panels);
     addAndMakeVisible (*backdrop);
     addAndMakeVisible (*panels);
     addAndMakeVisible (*playhead);
+    panels->onSelect = [this] { syncKnobs(); };
 
-    for (auto* c : std::initializer_list<juce::Component*> { &browse, &reclone, &halve, &dbl, &sens, &quant, &play, &exportMidi, &exportWav, &exportAll })
+    for (auto* c : std::initializer_list<juce::Component*> { &browse, &reclone, &pencil, &play, &halve, &dbl, &prevPat, &nextPat,
+                                                             &leftArrow, &rightArrow, &exportMidi, &midBtn, &sideBtn, &exportWav,
+                                                             &exportAll, &sens, &outSlider, &quant })
         addAndMakeVisible (*c);
 
-    for (auto* b : { &browse, &reclone, &halve, &dbl, &play, &exportMidi, &exportWav, &exportAll })
+    for (auto* b : { &browse, &reclone, &pencil, &play, &halve, &dbl, &prevPat, &nextPat, &leftArrow, &rightArrow,
+                     &exportMidi, &midBtn, &sideBtn, &exportWav, &exportAll })
     {
         b->setColour (juce::TextButton::buttonColourId, juce::Colours::white.withAlpha (0.10f));
+        b->setColour (juce::TextButton::buttonOnColourId, juce::Colours::white.withAlpha (0.55f));
         b->setColour (juce::TextButton::textColourOffId, juce::Colours::white);
+        b->setColour (juce::TextButton::textColourOnId, juce::Colours::black);
     }
     browse.setColour (juce::TextButton::buttonColourId, juce::Colours::white.withAlpha (0.88f));
     browse.setColour (juce::TextButton::textColourOffId, juce::Colours::black);
     quant.setColour (juce::ToggleButton::textColourId, juce::Colours::white);
+    for (auto* b : { &pencil, &midBtn, &sideBtn }) b->setClickingTogglesState (true);
 
+    // ---- archivo
     browse.onClick = [this]
     {
         chooser = std::make_unique<juce::FileChooser> ("Elige un track", juce::File(), "*.wav;*.aif;*.aiff;*.flac;*.mp3;*.ogg;*.m4a");
@@ -463,28 +632,102 @@ DrumClonerEditor::DrumClonerEditor (DrumClonerProcessor& p)
                               [this] (const juce::FileChooser& fc)
                               {
                                   auto f = fc.getResult();
-                                  if (f.existsAsFile()) proc.loadFile (f);
+                                  if (f.existsAsFile()) { panels->startSec = 0.0; panels->viewStartBeat = 0.0; proc.loadFile (f); }
                               });
     };
     reclone.onClick = [this] { if (proc.currentFile.existsAsFile()) proc.loadFile (proc.currentFile); };
-    halve.onClick   = [this] { proc.bpm = proc.bpm.load() * 0.5; panels->repaint(); };
-    dbl.onClick     = [this] { proc.bpm = proc.bpm.load() * 2.0; panels->repaint(); };
 
+    // ---- sensibilidad (ahora dentro del panel de la fuente)
     sens.setSliderStyle (juce::Slider::LinearHorizontal);
     sens.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
     sens.setRange (0.0, 1.0, 0.01);
     sens.setValue (proc.sensitivity.load(), juce::dontSendNotification);
     sens.onValueChange = [this] { proc.sensitivity = (float) sens.getValue(); };
 
-    quant.setToggleState (proc.quantize.load(), juce::dontSendNotification);
-    quant.onClick = [this] { proc.quantize = quant.getToggleState(); if (proc.isPreviewing()) proc.startPreview(); };
-
-    play.onClick = [this]
+    // ---- OUT: volumen general del plugin
+    outSlider.setSliderStyle (juce::Slider::LinearHorizontal);
+    outSlider.setTextBoxStyle (juce::Slider::TextBoxRight, false, 64, 22);
+    outSlider.setRange (-48.0, 6.0, 0.1);
+    outSlider.setTextValueSuffix (" dB");
+    outSlider.setDoubleClickReturnValue (true, 0.0);
+    outSlider.setColour (juce::Slider::textBoxTextColourId, juce::Colours::white);
+    outSlider.setColour (juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
+    outSlider.setValue (juce::Decibels::gainToDecibels (proc.outGain.load(), -48.0f), juce::dontSendNotification);
+    outSlider.onValueChange = [this]
     {
-        if (proc.isPreviewing()) proc.stopPreview(); else proc.startPreview();
-        lastPlaying = ! proc.isPreviewing();   // fuerza refresco del texto en el siguiente tick
+        const double db = outSlider.getValue();
+        proc.outGain = db <= -47.9 ? 0.0f : juce::Decibels::decibelsToGain ((float) db);
     };
 
+    quant.setToggleState (proc.quantize.load(), juce::dontSendNotification);
+    quant.onClick = [this] { proc.quantize = quant.getToggleState(); restartPreviewIfPlaying(); panels->repaint(); };
+
+    // ---- perillas por elemento
+    struct KD { const char* suffix; double lo, hi, def, step, mid; bool bipolar; };
+    static const KD kd[8] = { { "", 0.0, 1.0, 1.0, 0.01, 0.0, false },          // CLEAN
+                              { " dB", -24.0, 12.0, 0.0, 0.1, 0.0, false },     // GAIN
+                              { "", -1.0, 1.0, 0.0, 0.01, 0.0, true },          // PAN
+                              { " st", -12.0, 12.0, 0.0, 0.1, 0.0, true },      // TUNE
+                              { " ms", 0.0, 30.0, 0.0, 0.1, 0.0, false },       // ATTACK
+                              { "", 0.0, 1.0, 0.0, 0.01, 0.0, false },          // FADE
+                              { " Hz", 20.0, 2000.0, 20.0, 1.0, 200.0, false }, // HP
+                              { " Hz", 2000.0, 20000.0, 20000.0, 10.0, 8000.0, false } };   // LP
+    for (int i = 0; i < 8; ++i)
+    {
+        auto& k = knobs[(size_t) i];
+        addAndMakeVisible (k);
+        k.setLookAndFeel (&knobLnf);
+        k.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
+        k.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
+        k.setRange (kd[i].lo, kd[i].hi, kd[i].step);
+        if (kd[i].mid > 0.0) k.setSkewFactorFromMidPoint (kd[i].mid);
+        k.setRotaryParameters (juce::MathConstants<float>::pi * 1.25f, juce::MathConstants<float>::pi * 2.75f, true);
+        k.setDoubleClickReturnValue (true, kd[i].def);
+        k.setTextValueSuffix (kd[i].suffix);
+        k.setPopupDisplayEnabled (true, true, this);
+        k.getProperties().set ("bipolar", kd[i].bipolar);
+        k.onValueChange = [this, i] { onKnob (i); };
+    }
+
+    // ---- Mid / Side por separado (se pueden activar uno u otro; ambos apagados = estereo)
+    midBtn.onClick = [this]
+    {
+        if (midBtn.getToggleState()) sideBtn.setToggleState (false, juce::dontSendNotification);
+        const int t = panels->selected;
+        proc.pads[(size_t) t].mode = midBtn.getToggleState() ? 1 : 0;
+        proc.renderPad (t);
+    };
+    sideBtn.onClick = [this]
+    {
+        if (sideBtn.getToggleState()) midBtn.setToggleState (false, juce::dontSendNotification);
+        const int t = panels->selected;
+        proc.pads[(size_t) t].mode = sideBtn.getToggleState() ? 2 : 0;
+        proc.renderPad (t);
+    };
+
+    // ---- mapa MIDI: edicion, play desde el punto elegido, BPM, patrones, desplazamiento
+    pencil.onClick = [this] { panels->editMode = pencil.getToggleState(); panels->repaint(); };
+    play.onClick = [this]
+    {
+        if (proc.isPreviewing()) proc.stopPreview(); else proc.startPreview (panels->startSec);
+        lastPlaying = ! proc.isPreviewing();   // fuerza el refresco del texto en el siguiente tick
+    };
+    halve.onClick = [this] { proc.bpm = proc.bpm.load() * 0.5; panels->viewStartBeat = 0.0; restartPreviewIfPlaying(); panels->repaint(); };
+    dbl.onClick   = [this] { proc.bpm = proc.bpm.load() * 2.0; panels->viewStartBeat = 0.0; restartPreviewIfPlaying(); panels->repaint(); };
+
+    auto scroll = [this] (double deltaBeats)
+    {
+        auto k = proc.getKit();
+        const double total = k != nullptr ? k->lengthSec * proc.bpm.load() / 60.0 : 0.0;
+        panels->viewStartBeat = juce::jlimit (0.0, std::max (0.0, total - 1.0), panels->viewStartBeat + deltaBeats);
+        panels->repaint();
+    };
+    prevPat.onClick    = [scroll] { scroll (-8.0); };
+    nextPat.onClick    = [scroll] { scroll (8.0); };
+    leftArrow.onClick  = [scroll] { scroll (-4.0); };
+    rightArrow.onClick = [scroll] { scroll (4.0); };
+
+    // ---- exportar
     exportMidi.onClick = [this]
     {
         if (proc.getKit() == nullptr) return;
@@ -502,9 +745,8 @@ DrumClonerEditor::DrumClonerEditor (DrumClonerProcessor& p)
     };
     exportWav.onClick = [this]
     {
-        auto k = proc.getKit();
         const int t = panels->selected;
-        if (k == nullptr || ! k->shots[(size_t) t].valid) return;
+        if (proc.getRendered (t) == nullptr) return;
         chooser = std::make_unique<juce::FileChooser> ("Guardar one-shot",
                       juce::File::getSpecialLocation (juce::File::userDocumentsDirectory).getChildFile (juce::String (dc::drumName (t)).removeCharacters (" ") + ".wav"), "*.wav");
         chooser->launchAsync (juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles
@@ -531,10 +773,15 @@ DrumClonerEditor::DrumClonerEditor (DrumClonerProcessor& p)
     };
 
     setSize (1000, 700);
+    syncKnobs();
     startTimerHz (30);
 }
 
-DrumClonerEditor::~DrumClonerEditor() { stopTimer(); }
+DrumClonerEditor::~DrumClonerEditor()
+{
+    stopTimer();
+    for (auto& k : knobs) k.setLookAndFeel (nullptr);
+}
 
 void DrumClonerEditor::resized()
 {
@@ -542,17 +789,32 @@ void DrumClonerEditor::resized()
     panels->setBounds (getLocalBounds());
     playhead->setBounds (midiGrid());
 
-    browse.setBounds (240, 20, 80, 32);
-    reclone.setBounds (328, 20, 80, 32);
-    sens.setBounds (520, 20, 130, 32);
-    halve.setBounds (665, 20, 70, 32);
-    dbl.setBounds (740, 20, 70, 32);
-    quant.setBounds (825, 20, 155, 32);
+    // cabecera
+    browse.setBounds (250, 22, 80, 32);
+    reclone.setBounds (338, 22, 80, 32);
+    quant.setBounds (440, 22, 150, 32);
+    outSlider.setBounds (668, 22, 240, 32);
 
-    play.setBounds (kMidi.getX() + 150, kMidi.getY() + 4, 64, 22);
-    exportMidi.setBounds (kMidi.getX() + 222, kMidi.getY() + 4, 100, 22);
-    exportWav.setBounds (kDetail.getX() + 16, kDetail.getBottom() - 34, 100, 24);
-    exportAll.setBounds (kDetail.getX() + 124, kDetail.getBottom() - 34, 100, 24);
+    // fuente
+    sens.setBounds (kSrc.getRight() - 192, kSrc.getY() + 6, 170, 20);
+
+    // detalle
+    midBtn.setBounds (kDetail.getRight() - 84, kDetail.getY() + 9, 32, 26);
+    sideBtn.setBounds (kDetail.getRight() - 48, kDetail.getY() + 9, 32, 26);
+    for (int i = 0; i < 8; ++i) knobs[(size_t) i].setBounds (knobRect (i));
+    exportWav.setBounds (kDetail.getX() + 16, kDetail.getBottom() - 36, 100, 24);
+    exportAll.setBounds (kDetail.getX() + 124, kDetail.getBottom() - 36, 100, 24);
+
+    // mapa MIDI
+    pencil.setBounds (kMidi.getX() + 10, kMidi.getY() + 6, 52, 24);
+    play.setBounds (kMidi.getX() + 68, kMidi.getY() + 6, 56, 24);
+    halve.setBounds (kMidi.getX() + 230, kMidi.getY() + 6, 36, 24);
+    dbl.setBounds (kMidi.getX() + 270, kMidi.getY() + 6, 36, 24);
+    prevPat.setBounds (kMidi.getX() + 338, kMidi.getY() + 6, 28, 24);
+    nextPat.setBounds (kMidi.getX() + 568, kMidi.getY() + 6, 28, 24);
+    exportMidi.setBounds (kMidi.getX() + 636, kMidi.getY() + 6, 100, 24);
+    leftArrow.setBounds (kMidi.getX() + 8, kMidi.getY() + 38, 26, 66);
+    rightArrow.setBounds (kMidi.getRight() - 34, kMidi.getY() + 38, 26, 66);
 }
 
 bool DrumClonerEditor::isInterestedInFileDrag (const juce::StringArray& files)
@@ -564,7 +826,49 @@ bool DrumClonerEditor::isInterestedInFileDrag (const juce::StringArray& files)
 
 void DrumClonerEditor::filesDropped (const juce::StringArray& files, int, int)
 {
-    if (files.size() > 0) proc.loadFile (juce::File (files[0]));
+    if (files.size() > 0) { panels->startSec = 0.0; panels->viewStartBeat = 0.0; proc.loadFile (juce::File (files[0])); }
+}
+
+void DrumClonerEditor::restartPreviewIfPlaying()
+{
+    if (proc.isPreviewing()) proc.startPreview (panels->startSec);
+}
+
+// Lleva las perillas y los botones M/S a los valores del elemento seleccionado
+void DrumClonerEditor::syncKnobs()
+{
+    const int t = panels->selected;
+    const auto& p = proc.pads[(size_t) t];
+    const auto c = dc::drumColour (t);
+    const double v[8] = { (double) p.clean.load(), (double) p.gain.load(), (double) p.pan.load(), (double) p.tune.load(),
+                          (double) p.attack.load(), (double) p.fade.load(), (double) p.hp.load(), (double) p.lp.load() };
+    for (int i = 0; i < 8; ++i)
+    {
+        knobs[(size_t) i].setValue (v[i], juce::dontSendNotification);
+        knobs[(size_t) i].setColour (juce::Slider::rotarySliderFillColourId, c);
+        knobs[(size_t) i].repaint();
+    }
+    midBtn.setToggleState (p.mode.load() == 1, juce::dontSendNotification);
+    sideBtn.setToggleState (p.mode.load() == 2, juce::dontSendNotification);
+}
+
+void DrumClonerEditor::onKnob (int i)
+{
+    const int t = panels->selected;
+    auto& p = proc.pads[(size_t) t];
+    const float v = (float) knobs[(size_t) i].getValue();
+    switch (i)
+    {
+        case 0: p.clean = v; break;
+        case 1: p.gain = v; break;
+        case 2: p.pan = v; break;
+        case 3: p.tune = v; break;
+        case 4: p.attack = v; break;
+        case 5: p.fade = v; break;
+        case 6: p.hp = v; break;
+        default: p.lp = v; break;
+    }
+    proc.renderPad (t);
 }
 
 void DrumClonerEditor::timerCallback()
@@ -574,9 +878,9 @@ void DrumClonerEditor::timerCallback()
     {
         lastVersion = v;
         if (auto k = proc.getKit())
-            if (! k->shots[(size_t) panels->selected].valid)
+            if (proc.getRendered (panels->selected) == nullptr)
                 for (int t = 0; t < dc::NumTypes; ++t)
-                    if (k->shots[(size_t) t].valid) { panels->selected = t; break; }
+                    if (proc.getRendered (t) != nullptr) { panels->select (t); break; }
         panels->repaint();
     }
 
@@ -587,7 +891,14 @@ void DrumClonerEditor::timerCallback()
         play.setButtonText (playing ? "Stop" : "Play");
         playhead->repaint();
     }
-    if (playing) playhead->repaint();
+    if (playing)
+    {
+        // la ventana del mapa MIDI sigue al cursor
+        const double beat = proc.seqTimeUi.load() * std::max (30.0, proc.bpm.load()) / 60.0;
+        const double vs = std::floor (beat / kViewBeats) * kViewBeats;
+        if (std::abs (vs - panels->viewStartBeat) > 0.01) { panels->viewStartBeat = vs; panels->repaint(); }
+        playhead->repaint();
+    }
 
     if (isShowing()) backdrop->repaint();
 }

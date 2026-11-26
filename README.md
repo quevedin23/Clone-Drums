@@ -41,3 +41,20 @@ En local el plugin se copia solo a la carpeta de plugins; en GitHub Actions esa 
 - **AU** (solo Mac): Logic Pro, GarageBand, MainStage.
 - **Pro Tools** necesita formato AAX (requiere el SDK y la firma de Avid): no incluido.
 - Si un DAW no acepta arrastrar archivos desde el plugin, usa los botones **Export MIDI**, **Export WAV** y **Export all**.
+
+## Cambios v0.2.1 (anti-bleed)
+
+- Los one-shots se construyen solo con golpes "solitarios": sin otro elemento a +-40 ms (con relajacion progresiva si no hay suficientes).
+- Mascara espectral por percentiles entre hasta 16 apariciones alineadas: solo se conserva lo que esta presente en el 80 % de ellas.
+- Filtros de fase lineal solo cuando hubo coincidencias: paso alto en Snare/Clap/Perc (170 Hz) y Hats (400 Hz), paso bajo en Kick (3,5 kHz).
+- Velocidades MIDI proporcionales a la energia real de cada golpe; se descartan "clicks" de bombo colados en la banda media.
+
+## Cambios v0.3.0 (interfaz)
+
+- Cuadricula de pads 4x4 con bancos A, B, C y D (A = notas C1 a D#2). Los elementos solo aparecen tras el analisis.
+- Perillas por elemento: CLEAN, GAIN, PAN, TUNE, ATTACK, FADE, HP y LP. Botones M y S (Mid / Side) por separado.
+  Lo que oyes es lo que exportas (.wav arrastrado o guardado).
+- Mapa MIDI compacto: clic = punto de inicio del Play, Edit = poner/quitar notas, Pattern anterior/siguiente (2 compases),
+  flechas laterales, BPM con /2 y x2, Export MIDI y arrastrar al arrangement.
+- Logo junto al nombre y nombre mas pequeno. OUT (volumen general) sustituye a SENSITIVITY arriba; la sensibilidad
+  del analisis pasa al panel de la fuente.

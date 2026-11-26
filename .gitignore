@@ -1,0 +1,6 @@
+build/
+.vs/
+.idea/
+.DS_Store
+*.xcodeproj
+CMakeUserPresets.json

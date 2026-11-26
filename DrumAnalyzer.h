@@ -27,7 +27,8 @@ struct Hit { double time = 0; int type = 0; float strength = 0; };
 struct OneShot
 {
     bool valid = false;
-    juce::AudioBuffer<float> audio;
+    juce::AudioBuffer<float> audio;   // limpio (consenso + filtros)
+    juce::AudioBuffer<float> raw;     // la aparicion original sin limpiar (para el knob CLEAN)
 };
 
 struct Kit
@@ -546,6 +547,18 @@ inline bool extractShot (const juce::AudioBuffer<float>& audio, const std::vecto
     for (int i = 0; i < fo; ++i) out.audio.applyGain (n - fo + i, 1, 1.0f - (float) i / (float) fo);
     const float mg = std::max (out.audio.getMagnitude (0, 0, n), out.audio.getMagnitude (1, 0, n));
     if (mg > 1.0e-6f) out.audio.applyGain (0.9f / mg);
+    // copia sin limpiar (misma posicion y longitud) para poder mezclar con el knob CLEAN
+    out.raw.setSize (2, n);
+    for (int ch = 0; ch < 2; ++ch)
+        for (int i = 0; i < n; ++i)
+        {
+            const int k = refStart + s0 + i;
+            out.raw.setSample (ch, i, k < len ? audio.getSample (ch, k) : 0.0f);
+        }
+    for (int i = 0; i < fi; ++i) out.raw.applyGain (i, 1, (float) i / (float) fi);
+    for (int i = 0; i < fo; ++i) out.raw.applyGain (n - fo + i, 1, 1.0f - (float) i / (float) fo);
+    const float rg = std::max (out.raw.getMagnitude (0, 0, n), out.raw.getMagnitude (1, 0, n));
+    if (rg > 1.0e-6f) out.raw.applyGain (0.9f / rg);
     out.valid = true;
     return true;
 }
