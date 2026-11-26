@@ -51,7 +51,7 @@ struct Cand
     int sample = 0;                 // posicion del ataque (muestras)
     float strength = 0.0f;
     int group = 0;                  // 0 grave, 1 medio, 2 agudo
-    float lowmid = 0.0f, openness = 0.0f;
+    float lowmid = 0.0f, openness = 0.0f, energy = 0.0f;   // energy: aumento lineal de magnitud en los primeros ~35 ms
     std::vector<float> feat;        // huella espectro-temporal normalizada
 };
 
@@ -81,7 +81,7 @@ public:
         bandMags (x, c.sample - 256 - kN, base);
 
         std::vector<float> f ((size_t) kDim, 0.0f);
-        double lm = 0, tot = 0;
+        double lm = 0, tot = 0, en = 0;
         std::array<double, kFrames> hi {};
         for (int j = 0; j < kFrames; ++j)
         {
@@ -90,11 +90,13 @@ public:
             {
                 const float d = std::sqrt (std::max (0.0f, cur[b] - base[b]));
                 f[(size_t) (b * kFrames + j)] = d;
+                if (j < 6) en += (double) d * d;
                 if (j >= 1 && j <= 3) { if (b >= 4 && b <= 7) lm += d; if (b >= 4 && b <= 16) tot += d; }
                 if (b >= 14) hi[(size_t) j] += d;
             }
         }
         c.lowmid = tot > 0 ? (float) (lm / tot) : 0.0f;
+        c.energy = (float) en;
         const double pk = std::max (hi[1], hi[2]);
         c.openness = pk > 0 ? (float) (hi[17] / pk) : 0.0f;
 
@@ -245,19 +247,35 @@ public:
             }
         }
 
-        std::vector<float> acc ((size_t) segLen, 0.0f), vals ((size_t) K);
+        std::vector<float> acc ((size_t) segLen, 0.0f), vals ((size_t) K), maskRow ((size_t) Bn), maskSm ((size_t) Bn);
+        // Con >= 5 apariciones se exige que cada bin este presente en el 80 % de ellas (percentil 20);
+        // con menos, se usa el minimo.
+        const int iLo = K >= 5 ? (int) (0.2f * (float) (K - 1)) : 0;
+        const int iHi = K >= 5 ? (int) std::ceil (0.8f * (float) (K - 1)) : K - 1;
+
         for (int t = 0; t < frames; ++t)
         {
-            std::fill (spec.begin(), spec.end(), 0.0f);
             for (int k = 0; k < Bn; ++k)
             {
                 for (int i = 0; i < K; ++i)
                     vals[(size_t) i] = mags[((size_t) i * (size_t) frames + (size_t) t) * Bn + (size_t) k];
-                const float m0 = vals[0];
-                std::nth_element (vals.begin(), vals.begin() + K / 4, vals.end());
-                const float mask = std::min (1.0f, vals[(size_t) (K / 4)] / (m0 + 1.0e-9f));
-                spec[(size_t) 2 * k]     = refSpec[((size_t) t * Bn + (size_t) k) * 2] * mask;
-                spec[(size_t) 2 * k + 1] = refSpec[((size_t) t * Bn + (size_t) k) * 2 + 1] * mask;
+                const float m0 = vals[0];                       // aparicion de referencia
+                std::sort (vals.begin(), vals.end());
+                const float p20 = vals[(size_t) iLo], p80 = vals[(size_t) iHi];
+                float mk = std::min (1.0f, p20 / (m0 + 1.0e-9f));
+                const float spread = p80 / (p20 + 1.0e-9f);     // variacion entre golpes
+                if (spread > 3.0f) mk *= (3.0f / spread) * (3.0f / spread);   // no constante -> casi cero
+                maskRow[(size_t) k] = mk;
+            }
+            for (int k = 0; k < Bn; ++k)   // suavizado ligero en frecuencia (evita "ruido musical")
+                maskSm[(size_t) k] = 0.25f * (maskRow[(size_t) std::max (k - 1, 0)] + 2.0f * maskRow[(size_t) k]
+                                              + maskRow[(size_t) std::min (k + 1, Bn - 1)]);
+
+            std::fill (spec.begin(), spec.end(), 0.0f);
+            for (int k = 0; k < Bn; ++k)
+            {
+                spec[(size_t) 2 * k]     = refSpec[((size_t) t * Bn + (size_t) k) * 2] * maskSm[(size_t) k];
+                spec[(size_t) 2 * k + 1] = refSpec[((size_t) t * Bn + (size_t) k) * 2 + 1] * maskSm[(size_t) k];
             }
             symmetrise (spec.data());
             fft.performRealOnlyInverseTransform (spec.data());
@@ -336,42 +354,127 @@ inline int alignShift (const std::vector<float>& mono, int refStart, int start, 
     return bestD;
 }
 
+// FIR de fase lineal (sinc con ventana Blackman). Se aplica centrado: sin retardo ni cambio de fase.
+inline std::vector<float> firKernel (double sr, double fc, int taps, bool highpass)
+{
+    const double pi = juce::MathConstants<double>::pi;
+    std::vector<float> h ((size_t) taps);
+    const int M = (taps - 1) / 2;
+    const double w = 2.0 * pi * fc / sr;
+    double sum = 0;
+    for (int n = 0; n < taps; ++n)
+    {
+        const int k = n - M;
+        const double sinc = k == 0 ? w / pi : std::sin (w * k) / (pi * k);
+        const double win = 0.42 - 0.5 * std::cos (2.0 * pi * n / (taps - 1)) + 0.08 * std::cos (4.0 * pi * n / (taps - 1));
+        h[(size_t) n] = (float) (sinc * win);
+        sum += h[(size_t) n];
+    }
+    for (auto& v : h) v = (float) (v / sum);                       // ganancia 1 en continua
+    if (highpass) { for (auto& v : h) v = -v; h[(size_t) M] += 1.0f; }   // inversion espectral
+    return h;
+}
+
+inline void firApply (std::vector<float>& x, const std::vector<float>& h)
+{
+    const int n = (int) x.size(), taps = (int) h.size(), M = (taps - 1) / 2;
+    std::vector<float> y ((size_t) n, 0.0f);
+    for (int i = 0; i < n; ++i)
+    {
+        double acc = 0;
+        const int k0 = std::max (0, M - i), k1 = std::min (taps - 1, n - 1 - i + M);
+        for (int k = k0; k <= k1; ++k) acc += (double) h[(size_t) k] * x[(size_t) (i + k - M)];
+        y[(size_t) i] = (float) acc;
+    }
+    x = std::move (y);
+}
+
 inline bool extractShot (const juce::AudioBuffer<float>& audio, const std::vector<float>& mono, double sr, int type,
                          const std::vector<Cand>& cands, const Cluster& cl, const std::vector<int>& allS,
-                         Cleaner& cleaner, OneShot& out)
+                         const std::vector<Hit>& hits, Cleaner& cleaner, OneShot& out)
 {
     static const double maxLen[] = { 0.45, 0.35, 0.35, 0.12, 0.45, 0.30 };
+    // cuanto contamina cada elemento (columna) al que se esta extrayendo (fila)
+    static const float conf[NumTypes][NumTypes] = {
+        /* Kick    */ { 0.0f, 1.0f, 1.0f, 0.3f, 0.3f, 0.6f },
+        /* Snare   */ { 0.5f, 0.0f, 1.0f, 0.5f, 0.5f, 0.6f },
+        /* Clap    */ { 0.5f, 1.0f, 0.0f, 0.5f, 0.5f, 0.6f },
+        /* Hat     */ { 0.3f, 1.0f, 1.0f, 0.0f, 1.0f, 0.6f },
+        /* OpenHat */ { 0.3f, 1.0f, 1.0f, 1.0f, 0.0f, 0.6f },
+        /* Perc    */ { 0.5f, 1.0f, 1.0f, 0.6f, 0.6f, 0.0f } };
+
     const int len = audio.getNumSamples();
+    const double win = 0.040;                       // ventana de coincidencia: +-40 ms
     const auto& cen = cands[(size_t) cl.centroid].feat;
 
-    struct M { int idx; float sim; double score; };
+    // ---- para cada aparicion: parecido, aislamiento y coincidencias con OTROS elementos
+    struct M { int idx = 0; float sim = 0, strict = 0, weighted = 0; double iso = 0; bool kickNear = false; };
     std::vector<M> ms;
     for (int m : cl.members)
     {
         const auto& c = cands[(size_t) m];
-        const auto it = std::upper_bound (allS.begin(), allS.end(), c.sample);
-        const double gap = it == allS.end() ? 1.0 : (double) (*it - c.sample) / sr;
-        const float s = dotf (c.feat, cen);
-        ms.push_back ({ m, s, (double) s * (0.4 + 0.6 * std::min (1.0, gap / 0.3)) });
+        M e;
+        e.idx = m;
+        e.sim = dotf (c.feat, cen);
+        const auto g = std::upper_bound (allS.begin(), allS.end(), c.sample);
+        e.iso = std::min (1.0, (g == allS.end() ? 1.0 : (double) (*g - c.sample) / sr) / 0.3);
+        const double t0 = (double) c.sample / sr;
+        auto it = std::lower_bound (hits.begin(), hits.end(), t0 - win, [] (const Hit& h, double v) { return h.time < v; });
+        for (; it != hits.end() && it->time <= t0 + win; ++it)
+        {
+            if (it->type == type) continue;
+            e.strict += 1.0f;
+            e.weighted += conf[type][it->type];
+            if (it->type == Kick) e.kickNear = true;
+        }
+        ms.push_back (e);
     }
 
-    // referencia: el golpe mas tipico y mas aislado
-    const int refIdx = std::max_element (ms.begin(), ms.end(), [] (const M& a, const M& b) { return a.score < b.score; })->idx;
-    const int refStart = cands[(size_t) refIdx].sample;
+    // ---- seleccion de golpes solitarios, con relajacion progresiva
+    auto collect = [&] (auto pred, size_t minN)
+    {
+        std::vector<size_t> r;
+        for (size_t i = 0; i < ms.size(); ++i) if (pred (ms[i])) r.push_back (i);
+        if (r.size() < minN) r.clear();
+        return r;
+    };
+    auto sel = collect ([] (const M& m) { return m.strict == 0.0f; }, 4);           // 1) ningun otro elemento a +-40 ms
+    if (sel.empty()) sel = collect ([] (const M& m) { return m.weighted <= 0.35f; }, 3);   // 2) solo contaminacion leve
+    if (sel.empty())                                                                  // 3) los menos contaminados
+    {
+        sel.resize (ms.size());
+        std::iota (sel.begin(), sel.end(), (size_t) 0);
+        std::sort (sel.begin(), sel.end(), [&] (size_t a, size_t b)
+                   { return ms[a].weighted != ms[b].weighted ? ms[a].weighted < ms[b].weighted : ms[a].sim > ms[b].sim; });
+        sel.resize (std::min<size_t> (8, sel.size()));
+    }
+    std::sort (sel.begin(), sel.end(), [&] (size_t a, size_t b) { return ms[a].sim > ms[b].sim; });
+    if (sel.size() > 16) sel.resize (16);
+
+    size_t refI = sel[0];
+    double bestScore = -1.0;
+    for (size_t i : sel)
+    {
+        const double sc = (double) ms[i].sim * (0.4 + 0.6 * ms[i].iso);
+        if (sc > bestScore) { bestScore = sc; refI = i; }
+    }
+    const int refStart = cands[(size_t) ms[refI].idx].sample;
     const int L = std::min ((int) (maxLen[type] * sr), len - refStart);
     if (L < 256) return false;
 
-    // instancias: las 20 mas parecidas, alineadas con la referencia
-    std::sort (ms.begin(), ms.end(), [] (const M& a, const M& b) { return a.sim > b.sim; });
     std::vector<int> starts { refStart };
     const int m0 = (int) ((type == Hat ? 0.02 : 0.04) * sr), d = (int) (0.003 * sr);
-    for (auto& m : ms)
+    float kickShare = 0.0f, anyShare = 0.0f;
+    for (size_t i : sel)
     {
-        if ((int) starts.size() >= 20) break;
-        if (m.idx == refIdx) continue;
-        const int s = cands[(size_t) m.idx].sample;
+        kickShare += ms[i].kickNear ? 1.0f : 0.0f;
+        anyShare += ms[i].strict > 0.0f ? 1.0f : 0.0f;
+        if (i == refI) continue;
+        const int s = cands[(size_t) ms[i].idx].sample;
         starts.push_back (s + alignShift (mono, refStart, s, m0, d));
     }
+    kickShare /= (float) sel.size();
+    anyShare /= (float) sel.size();
 
     auto rms = [&] (int s, int cnt)
     {
@@ -384,6 +487,7 @@ inline bool extractShot (const juce::AudioBuffer<float>& audio, const std::vecto
     const double r0 = rms (starts[0], gm);
     for (size_t i = 1; i < starts.size(); ++i) gains[i] = (float) juce::jlimit (0.5, 2.0, r0 / rms (starts[i], gm));
 
+    // ---- mascara espectral entre apariciones alineadas
     std::vector<float> ch0, ch1;
     if (cleaner.ok && starts.size() >= 3)
     {
@@ -396,7 +500,23 @@ inline bool extractShot (const juce::AudioBuffer<float>& audio, const std::vecto
         ch1.assign (audio.getReadPointer (1) + refStart, audio.getReadPointer (1) + refStart + L);
     }
 
-    // recorte: quita silencio inicial y cola por debajo de -49 dB
+    // ---- filtros por banda (fase lineal): solo cuando hubo coincidencias
+    auto filt = [&] (double fc, int taps, bool hp)
+    {
+        const auto h = firKernel (sr, fc, taps, hp);
+        firApply (ch0, h);
+        firApply (ch1, h);
+    };
+    if (type == Kick)
+    {
+        if (anyShare >= 0.25f) filt (3500.0, 255, false);                 // corta ataque/cola de hats, claps y snares
+    }
+    else if (type == Hat || type == OpenHat)
+        filt (400.0, 1023, true);                                           // los platos no tienen nada util por debajo
+    else if (kickShare >= 0.25f)
+        filt (170.0, 2047, true);                                           // Snare / Clap / Perc: fuera el subgrave del kick
+
+    // ---- recorte: quita silencio inicial y cola por debajo de -49 dB
     float peakAbs = 1.0e-9f;
     for (int i = 0; i < L; ++i) peakAbs = std::max (peakAbs, std::max (std::abs (ch0[(size_t) i]), std::abs (ch1[(size_t) i])));
     int s0 = 0;
@@ -678,14 +798,26 @@ inline std::shared_ptr<Kit> analyse (const juce::File& file, juce::AudioFormatMa
 
     if (cancelled()) return nullptr;
 
-    // ---- golpes finales (solo los que pertenecen al sonido de cada elemento)
+    // ---- golpes finales: solo los del sonido de cada elemento, con velocidad proporcional a la energia real
     for (int t = 0; t < NumTypes; ++t)
     {
         if (chosen[(size_t) t] == nullptr) continue;
-        float mx = 1.0e-9f;
-        for (int m : chosen[(size_t) t]->members) mx = std::max (mx, cands[(size_t) m].strength);
+        std::vector<float> en;
+        for (int m : chosen[(size_t) t]->members) en.push_back (cands[(size_t) m].energy);
+        std::sort (en.begin(), en.end());
+        const float e90 = en[(size_t) (0.9 * (double) (en.size() - 1))] + 1.0e-9f, med = en[en.size() / 2];
+
         for (int m : chosen[(size_t) t]->members)
-            kit->hits.push_back ({ cands[(size_t) m].sample / sr, t, juce::jlimit (0.35f, 1.0f, cands[(size_t) m].strength / mx) });
+        {
+            const auto& c = cands[(size_t) m];
+            // un golpe debil de Snare/Clap/Perc pegado a un Kick suele ser el "click" del bombo colandose en la banda media
+            bool dup = false;
+            if ((t == Snare || t == Clap || t == Perc) && chosen[Kick] != nullptr && c.energy < 0.5f * med)
+                for (int km : chosen[Kick]->members)
+                    if (std::abs (cands[(size_t) km].sample - c.sample) <= (int) (0.02 * sr)) { dup = true; break; }
+            if (dup) continue;
+            kit->hits.push_back ({ c.sample / sr, t, juce::jlimit (0.2f, 1.0f, std::sqrt (c.energy / e90)) });
+        }
     }
     std::sort (kit->hits.begin(), kit->hits.end(), [] (const Hit& a, const Hit& b) { return a.time < b.time; });
 
@@ -735,7 +867,7 @@ inline std::shared_ptr<Kit> analyse (const juce::File& file, juce::AudioFormatMa
     {
         if (cancelled()) return nullptr;
         if (chosen[(size_t) t] != nullptr)
-            extractShot (audio, mono, sr, t, cands, *chosen[(size_t) t], allS, cleaner, kit->shots[(size_t) t]);
+            extractShot (audio, mono, sr, t, cands, *chosen[(size_t) t], allS, kit->hits, cleaner, kit->shots[(size_t) t]);
     }
     return kit;
 }
