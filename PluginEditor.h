@@ -13,7 +13,12 @@ public:
 class SmallButtonLookAndFeel : public juce::LookAndFeel_V4
 {
 public:
-    juce::Font getTextButtonFont (juce::TextButton&, int) override { return juce::Font (juce::FontOptions (13.0f)); }
+    explicit SmallButtonLookAndFeel (float fontSize = 13.0f) : size (fontSize) {}
+    juce::Font getTextButtonFont (juce::TextButton&, int) override { return juce::Font (juce::FontOptions (size)); }
+    juce::Font getComboBoxFont (juce::ComboBox&) override        { return juce::Font (juce::FontOptions (size)); }
+
+private:
+    float size;
 };
 
 class DrumClonerEditor : public juce::AudioProcessorEditor,
@@ -44,7 +49,7 @@ private:
 
     DrumClonerProcessor& proc;
     KnobLookAndFeel knobLnf;   // declarado antes que las perillas: se destruye despues
-    SmallButtonLookAndFeel smallLnf;
+    SmallButtonLookAndFeel smallLnf { 13.0f }, tinyLnf { 11.0f };   // tinyLnf: controles del selector de sonidos
     std::unique_ptr<Backdrop> backdrop;
     std::unique_ptr<Panels> panels;
     std::unique_ptr<Playhead> playhead;

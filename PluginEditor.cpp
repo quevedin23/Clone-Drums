@@ -12,7 +12,7 @@ const Rectangle<int> kSrc (20, 72, 960, 150), kLegend (20, 234, 960, 20), kDetai
 Rectangle<int> slotRect (int row, int col) { return { 62 + col * 108, 266 + row * 74, 102, 68 }; }
 Rectangle<int> bankRect (int i)            { return { 20, 266 + i * 74, 34, 68 }; }          // 0 = D (arriba) ... 3 = A (abajo)
 Rectangle<int> midiGrid()                  { return { kMidi.getX() + 40, kMidi.getY() + 38, kMidi.getWidth() - 80, 66 }; }
-Rectangle<int> knobRect (int i)            { return { kDetail.getX() + 16 + (int) ((float) i * 54.75f) + 4, kDetail.getY() + 160, 46, 46 }; }
+Rectangle<int> knobRect (int i)            { return { kDetail.getX() + 16 + (int) ((float) i * 54.75f) + 4, kDetail.getY() + 170, 46, 46 }; }
 
 int typeForNote (int note)
 {
@@ -244,7 +244,7 @@ public:
         // version (para saber siempre cual esta instalada)
         g.setColour (juce::Colours::grey);
         g.setFont (10.0f);
-        g.drawText ("v0.4.0", 880, 682, 100, 14, juce::Justification::centredRight);
+        g.drawText ("v0.4.1", 880, 682, 100, 14, juce::Justification::centredRight);
 
         // ---- cabecera: logo + nombre (mas pequeno) + OUT
         {
@@ -263,16 +263,14 @@ public:
             g.setColour (juce::Colours::white);
             g.setFont (juce::Font (juce::FontOptions (17.0f, juce::Font::bold)).withExtraKerningFactor (0.18f));
             g.drawText ("CLONE DRUMS", 70, 20, 170, 40, juce::Justification::centredLeft);
-            g.setFont (11.0f);
+            g.setFont (10.5f);
             g.setColour (juce::Colours::lightgrey);
-            g.drawText ("OUT", 618, 22, 44, 32, juce::Justification::centredRight);
+            g.drawText ("OUT", 612, 16, 84, 22, juce::Justification::centredRight);
+            g.drawText ("SENSITIVITY", 612, 40, 84, 22, juce::Justification::centredRight);
         }
 
         // ---- panel de la fuente
         panel (kSrc);
-        g.setFont (10.0f);
-        g.setColour (juce::Colours::lightgrey);
-        g.drawText ("SENSITIVITY", kSrc.getRight() - 300, kSrc.getY() + 6, 100, 20, juce::Justification::centredRight);
 
         if (! ready)
         {
@@ -413,12 +411,12 @@ public:
         {
             const auto c = dc::drumColour (selected);
             g.setColour (c);
-            g.fillEllipse ((float) kDetail.getX() + 16.0f, (float) kDetail.getY() + 17.0f, 10.0f, 10.0f);
+            g.fillEllipse ((float) kDetail.getX() + 16.0f, (float) kDetail.getY() + 16.0f, 10.0f, 10.0f);
             g.setColour (juce::Colours::white);
-            g.setFont (juce::Font (juce::FontOptions (19.0f, juce::Font::bold)));
-            g.drawText (dc::drumName (selected), kDetail.getX() + 34, kDetail.getY() + 9, 240, 26, juce::Justification::centredLeft);
+            g.setFont (juce::Font (juce::FontOptions (16.0f, juce::Font::bold)));
+            g.drawText (dc::drumName (selected), kDetail.getX() + 32, kDetail.getY() + 9, 72, 24, juce::Justification::centredLeft);
 
-            const Rectangle<int> wr (kDetail.getX() + 16, kDetail.getY() + 42, kDetail.getWidth() - 32, 58);
+            const Rectangle<int> wr (kDetail.getX() + 16, kDetail.getY() + 42, kDetail.getWidth() - 32, 78);
             g.setColour (juce::Colour (0xff0b0c10).withAlpha (0.7f));
             g.fillRoundedRectangle (wr.toFloat().expanded (4.0f, 3.0f), 8.0f);
             drawElegant (g, ampFromBuffer (*sel, wr.getWidth()), wr.toFloat(), c, true);
@@ -431,26 +429,29 @@ public:
                         + dc::noteName (selected) + " / nota " + juce::String (dc::drumNote (selected)) + "   |   "
                         + (shotRef.valid ? juce::String (purity[juce::jlimit (0, 2, shotRef.purity)]) + " " + juce::String (juce::roundToInt (shotRef.isolation * 100.0f)) + " %"
                                          : juce::String ("SIN DETECTAR")),
-                        kDetail.getX() + 16, kDetail.getY() + 104, 440, 18, juce::Justification::centredLeft);
+                        kDetail.getX() + 16, kDetail.getY() + 126, 440, 18, juce::Justification::centredLeft);
 
-            // selector de presets: el banco de 40 sonidos generados
+            // selector de sonidos recomendados: los controles estan arriba, junto a M y S
             {
-                const Rectangle<int> pr (kDetail.getX() + 48, kDetail.getY() + 126, 150, 24);
+                const Rectangle<int> pr (kDetail.getX() + 127, kDetail.getY() + 9, 70, 24);
                 g.setColour (juce::Colours::white.withAlpha (0.08f));
-                g.fillRoundedRectangle (pr.toFloat(), 7.0f);
+                g.fillRoundedRectangle (pr.toFloat(), 6.0f);
                 const int aud = proc.getAudition (selected), app = proc.getApplied (selected), pi = aud >= 0 ? aud : app;
-                juce::String txt = "Original";
+                juce::String name = "Original", sub = "del track";
                 if (pi >= 0 && pi < (int) kit->presets.size())
                 {
                     const auto& pre = kit->presets[(size_t) pi];
                     const auto& tg = kit->timbre[(size_t) selected];
                     const float sim = tg.valid ? dc::cosine (pre.timbre.emb, tg.emb) : pre.sim;
-                    txt = pre.name + "  " + juce::String (juce::roundToInt (sim * 100.0f)) + " %" + (aud >= 0 ? " *" : "");
+                    name = pre.name;
+                    sub = juce::String (juce::roundToInt (sim * 100.0f)) + " %" + (aud >= 0 ? "  *" : "");
                 }
                 g.setColour (juce::Colours::white);
-                g.setFont (juce::Font (juce::FontOptions (12.0f, juce::Font::bold)));
-                g.drawText (txt, pr, juce::Justification::centred);
+                g.setFont (juce::Font (juce::FontOptions (11.0f, juce::Font::bold)));
+                g.drawText (name, pr.withHeight (13).translated (0, 1), juce::Justification::centred);
                 g.setColour (juce::Colours::lightgrey);
+                g.setFont (9.5f);
+                g.drawText (sub, pr.withTrimmedTop (12), juce::Justification::centred);
             }
 
             static const char* names[] = { "CLEAN", "GAIN", "PAN", "TUNE", "ATTACK", "FADE", "HP", "LP" };
@@ -458,7 +459,7 @@ public:
             for (int i = 0; i < 8; ++i)
             {
                 const auto kr = knobRect (i);
-                g.drawText (names[i], kr.getCentreX() - 28, kr.getBottom() + 6, 56, 14, juce::Justification::centred);
+                g.drawText (names[i], kr.getCentreX() - 25, kr.getBottom() + 6, 50, 14, juce::Justification::centred);
             }
             g.setFont (11.0f);
             g.drawText ("Arrastra el panel o un pad al DAW", kDetail.getX() + 236, kDetail.getBottom() - 34, 218, 24, juce::Justification::centredRight);
@@ -466,8 +467,9 @@ public:
         else
         {
             g.setColour (juce::Colours::lightgrey);
-            g.setFont (13.0f);
-            g.drawText ("Aqui aparecen la onda y las perillas de cada one-shot", kDetail, juce::Justification::centred);
+            g.setFont (12.0f);
+            g.drawText ("Aqui aparecen la onda y las perillas de cada one-shot",
+                        Rectangle<int> (kDetail.getX() + 16, kDetail.getY() + 42, kDetail.getWidth() - 32, 78), juce::Justification::centred);
         }
 
         // ---- mapa MIDI compacto
@@ -833,6 +835,8 @@ DrumClonerEditor::DrumClonerEditor (DrumClonerProcessor& p)
     nextPreset.onClick = [this] { stepPreset (1); };
     origBtn.onClick    = [this] { proc.clearPreset (panels->selected); panels->repaint(); };
     applyBtn.onClick   = [this] { proc.applyAudition (panels->selected); panels->repaint(); };
+    for (auto* b : { &prevPreset, &nextPreset, &origBtn, &applyBtn }) b->setLookAndFeel (&tinyLnf);
+    catBox.setLookAndFeel (&tinyLnf);
 
     setSize (1000, 700);
     syncKnobs();
@@ -844,6 +848,8 @@ DrumClonerEditor::~DrumClonerEditor()
     stopTimer();
     for (auto& k : knobs) k.setLookAndFeel (nullptr);
     for (auto* b : { &browse, &reclone, &clearBtn }) b->setLookAndFeel (nullptr);
+    for (auto* b : { &prevPreset, &nextPreset, &origBtn, &applyBtn }) b->setLookAndFeel (nullptr);
+    catBox.setLookAndFeel (nullptr);
 }
 
 void DrumClonerEditor::resized()
@@ -857,24 +863,25 @@ void DrumClonerEditor::resized()
     reclone.setBounds (320, 24, 64, 28);
     clearBtn.setBounds (390, 24, 64, 28);
     quant.setBounds (470, 22, 140, 32);
-    outSlider.setBounds (668, 22, 240, 32);
+    outSlider.setBounds (702, 16, 206, 22);      // OUT arriba...
 
     // fuente
-    sens.setBounds (kSrc.getRight() - 192, kSrc.getY() + 6, 170, 20);
+    sens.setBounds (702, 40, 154, 22);           // ...y SENSITIVITY justo debajo
 
     // detalle
-    midBtn.setBounds (kDetail.getRight() - 84, kDetail.getY() + 9, 32, 26);
-    sideBtn.setBounds (kDetail.getRight() - 48, kDetail.getY() + 9, 32, 26);
+    midBtn.setBounds (kDetail.getRight() - 76, kDetail.getY() + 9, 28, 24);
+    sideBtn.setBounds (kDetail.getRight() - 44, kDetail.getY() + 9, 28, 24);
     for (int i = 0; i < 8; ++i) knobs[(size_t) i].setBounds (knobRect (i));
     exportWav.setBounds (kDetail.getX() + 16, kDetail.getBottom() - 36, 100, 24);
     exportAll.setBounds (kDetail.getX() + 124, kDetail.getBottom() - 36, 100, 24);
 
     // selector de presets (banco de 40 sonidos)
-    prevPreset.setBounds (kDetail.getX() + 16, kDetail.getY() + 126, 26, 24);
-    nextPreset.setBounds (kDetail.getX() + 202, kDetail.getY() + 126, 26, 24);
-    catBox.setBounds (kDetail.getX() + 234, kDetail.getY() + 126, 86, 24);
-    origBtn.setBounds (kDetail.getX() + 326, kDetail.getY() + 126, 62, 24);
-    applyBtn.setBounds (kDetail.getX() + 394, kDetail.getY() + 126, 60, 24);
+    // selector de sonidos recomendados: esquina superior derecha, a la izquierda de M y S
+    prevPreset.setBounds (kDetail.getX() + 106, kDetail.getY() + 9, 18, 24);
+    nextPreset.setBounds (kDetail.getX() + 200, kDetail.getY() + 9, 18, 24);
+    catBox.setBounds (kDetail.getX() + 221, kDetail.getY() + 9, 70, 24);
+    origBtn.setBounds (kDetail.getX() + 294, kDetail.getY() + 9, 50, 24);
+    applyBtn.setBounds (kDetail.getX() + 347, kDetail.getY() + 9, 38, 24);
 
     // mapa MIDI
     pencil.setBounds (kMidi.getX() + 10, kMidi.getY() + 6, 52, 24);

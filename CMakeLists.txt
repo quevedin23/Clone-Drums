@@ -6,7 +6,7 @@ set(CMAKE_OSX_ARCHITECTURES "arm64;x86_64" CACHE STRING "" FORCE)
 set(CMAKE_OSX_DEPLOYMENT_TARGET "10.15" CACHE STRING "")
 set(CMAKE_CXX_STANDARD 17)
 
-project(CloneDrums VERSION 0.4.0)
+project(CloneDrums VERSION 0.4.1)
 
 include(FetchContent)
 FetchContent_Declare(JUCE
