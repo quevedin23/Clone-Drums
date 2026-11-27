@@ -25,6 +25,13 @@ public:
     void renderPad (int type);
     void renderAll();
     void resetParams();
+    void resetPresets();
+    void clear();                                   // vuelve al estado original (como antes de cargar un track)
+    void setAudition (int type, int presetIdx);     // preescucha de un sonido del banco de 40
+    void applyAudition (int type);                  // confirma el sonido elegido
+    void clearPreset (int type);                    // vuelve al one-shot extraido del track
+    int getAudition (int type) const { return auditionIdx[(size_t) type].load(); }
+    int getApplied (int type) const  { return appliedIdx[(size_t) type].load(); }
 
     // patron MIDI editable (empieza como copia de los golpes detectados)
     std::vector<dc::Hit> getPattern();
@@ -94,6 +101,7 @@ private:
 
     juce::SpinLock patternLock;
     std::vector<dc::Hit> pattern;             // protegido por patternLock
+    std::array<std::atomic<int>, dc::NumTypes> auditionIdx, appliedIdx;   // sonido del banco elegido por pad (-1 = original)
 
     std::array<Voice, 32> voices;
     double hostSampleRate = 44100.0;

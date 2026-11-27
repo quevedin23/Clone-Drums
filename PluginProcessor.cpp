@@ -17,6 +17,7 @@ DrumClonerProcessor::DrumClonerProcessor()
     : AudioProcessor (BusesProperties().withOutput ("Output", juce::AudioChannelSet::stereo(), true))
 {
     formats.registerBasicFormats();
+    resetPresets();
 }
 
 void DrumClonerProcessor::prepareToPlay (double sampleRate, int)
@@ -108,21 +109,25 @@ void DrumClonerProcessor::renderPad (int type)
 {
     BufPtr result;
     auto k = getKit();
-    if (k != nullptr && k->shots[(size_t) type].valid)
+    const int pi = auditionIdx[(size_t) type].load() >= 0 ? auditionIdx[(size_t) type].load() : appliedIdx[(size_t) type].load();
+    const bool usePreset = k != nullptr && pi >= 0 && pi < (int) k->presets.size();
+    if (k != nullptr && (usePreset || k->shots[(size_t) type].valid))
     {
         const auto& shot = k->shots[(size_t) type];
+        const juce::AudioBuffer<float>& cleanSrc = usePreset ? k->presets[(size_t) pi].audio : shot.audio;
+        const juce::AudioBuffer<float>& rawSrc = usePreset ? k->presets[(size_t) pi].audio : shot.raw;
         const auto& p = pads[(size_t) type];
         const double sr = k->sampleRate;
-        const int n0 = shot.audio.getNumSamples();
+        const int n0 = cleanSrc.getNumSamples();
         juce::AudioBuffer<float> b (2, n0);
 
         // CLEAN: mezcla entre la aparicion original (0) y el resultado limpio (1)
         const float c = p.clean.load();
-        const bool hasRaw = shot.raw.getNumSamples() == n0;
+        const bool hasRaw = rawSrc.getNumSamples() == n0;
         for (int ch = 0; ch < 2; ++ch)
             for (int i = 0; i < n0; ++i)
-                b.setSample (ch, i, hasRaw ? shot.raw.getSample (ch, i) * (1.0f - c) + shot.audio.getSample (ch, i) * c
-                                           : shot.audio.getSample (ch, i));
+                b.setSample (ch, i, hasRaw ? rawSrc.getSample (ch, i) * (1.0f - c) + cleanSrc.getSample (ch, i) * c
+                                           : cleanSrc.getSample (ch, i));
 
         // MID / SIDE por separado
         const int mode = p.mode.load();
@@ -202,6 +207,7 @@ void DrumClonerProcessor::loadFile (const juce::File& f)
     currentFile = f;
     seqPlaying = false;
     resetParams();
+    resetPresets();
     const int gen = ++generation;
     const float sens = sensitivity.load();
     busy = true;
@@ -232,7 +238,7 @@ std::vector<DrumClonerProcessor::SeqEvent> DrumClonerProcessor::buildSequence (c
     for (const auto& h : getPattern())
     {
         double sec = h.time;
-        if (q) sec = std::round (h.time * tempo / 60.0 * 4.0) / 4.0 * 60.0 / tempo;   // rejilla 1/16
+        if (q) { const double g = dc::config().quantGrid; sec = std::round (h.time * tempo / 60.0 / g) * g * 60.0 / tempo; }   // rejilla (Config.h)
         ev.push_back ({ sec, dc::drumNote (h.type), 0.35f + 0.65f * h.strength });
     }
     std::sort (ev.begin(), ev.end(), [] (const SeqEvent& a, const SeqEvent& b) { return a.sec < b.sec; });
@@ -431,7 +437,7 @@ juce::File DrumClonerProcessor::exportMidi (const juce::File& dir)
     for (const auto& h : pat)
     {
         double beats = h.time * tempo / 60.0;
-        if (q) beats = std::round (beats * 4.0) / 4.0;     // rejilla 1/16
+        if (q) beats = std::round (beats / dc::config().quantGrid) * dc::config().quantGrid;   // rejilla (Config.h)
         const double tick = beats * ppq;
         const auto vel = (juce::uint8) juce::jlimit (30, 127, (int) (50 + 77 * h.strength));
 
@@ -492,6 +498,48 @@ void DrumClonerProcessor::setStateInformation (const void* data, int size)
             pads[(size_t) t].mode = xml->getIntAttribute (juce::String ("m") + juce::String (t), 0);
         }
     }
+}
+
+void DrumClonerProcessor::resetPresets()
+{
+    for (auto& a : auditionIdx) a = -1;
+    for (auto& a : appliedIdx) a = -1;
+}
+
+void DrumClonerProcessor::setAudition (int type, int presetIdx)
+{
+    auditionIdx[(size_t) type] = presetIdx;
+    renderPad (type);
+}
+
+void DrumClonerProcessor::applyAudition (int type)
+{
+    if (auditionIdx[(size_t) type].load() >= 0) appliedIdx[(size_t) type] = auditionIdx[(size_t) type].load();
+    auditionIdx[(size_t) type] = -1;
+    renderPad (type);
+}
+
+void DrumClonerProcessor::clearPreset (int type)
+{
+    auditionIdx[(size_t) type] = -1;
+    appliedIdx[(size_t) type] = -1;
+    renderPad (type);
+}
+
+// Restablece el plugin a su estado original (como antes de cargar un track)
+void DrumClonerProcessor::clear()
+{
+    ++generation;                 // cancela cualquier analisis en curso
+    seqPlaying = false;
+    busy = false;
+    { const juce::SpinLock::ScopedLockType l (kitLock); kit = nullptr; ++kitVersion; }
+    { const juce::SpinLock::ScopedLockType l (patternLock); pattern.clear(); }
+    { const juce::SpinLock::ScopedLockType l (renderLock); for (auto& r : rendered) r = nullptr; ++renderVersion; }
+    resetParams();
+    resetPresets();
+    currentFile = juce::File();
+    bpm = 120.0;
+    ++uiVersion;
 }
 
 juce::AudioProcessorEditor* DrumClonerProcessor::createEditor() { return new DrumClonerEditor (*this); }

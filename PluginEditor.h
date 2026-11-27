@@ -9,6 +9,13 @@ public:
                            float startAngle, float endAngle, juce::Slider&) override;
 };
 
+// Botones de la cabecera (Browse, Re-clone, Clear): texto mas pequeno para que quepan los tres equilibrados
+class SmallButtonLookAndFeel : public juce::LookAndFeel_V4
+{
+public:
+    juce::Font getTextButtonFont (juce::TextButton&, int) override { return juce::Font (juce::FontOptions (13.0f)); }
+};
+
 class DrumClonerEditor : public juce::AudioProcessorEditor,
                          public juce::FileDragAndDropTarget,
                          private juce::Timer
@@ -32,9 +39,12 @@ private:
     void syncKnobs();
     void onKnob (int index);
     void restartPreviewIfPlaying();
+    void stepPreset (int dir);
+    std::vector<int> presetList();
 
     DrumClonerProcessor& proc;
     KnobLookAndFeel knobLnf;   // declarado antes que las perillas: se destruye despues
+    SmallButtonLookAndFeel smallLnf;
     std::unique_ptr<Backdrop> backdrop;
     std::unique_ptr<Panels> panels;
     std::unique_ptr<Playhead> playhead;
@@ -42,9 +52,11 @@ private:
     juce::TextButton browse { "Browse" }, reclone { "Re-clone" },
                      pencil { "Edit" }, play { "Play" }, halve { "/2" }, dbl { "x2" },
                      prevPat { "<" }, nextPat { ">" }, leftArrow { "<" }, rightArrow { ">" }, exportMidi { "Export MIDI" },
-                     midBtn { "M" }, sideBtn { "S" }, exportWav { "Export WAV" }, exportAll { "Export all" };
+                     midBtn { "M" }, sideBtn { "S" }, exportWav { "Export WAV" }, exportAll { "Export all" },
+                     clearBtn { "Clear" }, prevPreset { "<" }, nextPreset { ">" }, origBtn { "Original" }, applyBtn { "Apply" };
     std::array<juce::Slider, 8> knobs;
     juce::Slider sens, outSlider;
+    juce::ComboBox catBox;   // filtro del banco de 40 sonidos
     juce::ToggleButton quant { "Quantize 1/16" };
     std::unique_ptr<juce::FileChooser> chooser;
 

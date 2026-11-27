@@ -58,3 +58,13 @@ En local el plugin se copia solo a la carpeta de plugins; en GitHub Actions esa 
   flechas laterales, BPM con /2 y x2, Export MIDI y arrastrar al arrangement.
 - Logo junto al nombre y nombre mas pequeno. OUT (volumen general) sustituye a SENSITIVITY arriba; la sensibilidad
   del analisis pasa al panel de la fuente.
+
+## Cambios v0.4.0 (analisis avanzado, banco de 40 sonidos y Clear)
+
+- **Indice de aislamiento (bleed score)** de cada golpe y de cada one-shot (AISLADO / PARCIAL / MEZCLADO); se descartan golpes debiles tapados por otros.
+- **Limpieza por clase:** Kick (paso bajo solo en la cola), Snare/Clap (compuerta de agudos tras el transitorio),
+  Hats (paso alto firme), Perc (fuera el subgrave) y entrada suave en cruce por cero.
+- **Huella timbrica** de cada one-shot y **banco de 40 sonidos** (10 kicks, 8 snares, 6 claps, 8 hats, 4 congas, 4 bongos)
+  generados por sintesis y ordenados por parecido, con selector dentro de la ventana del one-shot (anterior/siguiente, filtro, Original, Apply).
+- **Boton Clear** junto a Browse y Re-clone: vuelve al estado original.
+- Todos los umbrales y cuotas estan en `Source/Config.h`.

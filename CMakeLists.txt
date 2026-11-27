@@ -6,7 +6,7 @@ set(CMAKE_OSX_ARCHITECTURES "arm64;x86_64" CACHE STRING "" FORCE)
 set(CMAKE_OSX_DEPLOYMENT_TARGET "10.15" CACHE STRING "")
 set(CMAKE_CXX_STANDARD 17)
 
-project(CloneDrums VERSION 0.3.0)
+project(CloneDrums VERSION 0.4.0)
 
 include(FetchContent)
 FetchContent_Declare(JUCE
@@ -45,6 +45,9 @@ juce_add_plugin(CloneDrums
 juce_add_binary_data(CloneDrumsAssets SOURCES Assets/crystals.jpg)
 
 target_sources(CloneDrums PRIVATE
+    Source/Config.h
+    Source/DrumTypes.h
+    Source/TwinBank.h
     Source/DrumAnalyzer.h
     Source/PluginProcessor.h
     Source/PluginProcessor.cpp

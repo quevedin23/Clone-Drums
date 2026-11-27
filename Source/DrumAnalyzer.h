@@ -9,26 +9,28 @@
 #include <numeric>
 #include <vector>
 
+#include "DrumTypes.h"
+#include "Config.h"
+#include "TwinBank.h"
+
 namespace dc
 {
-enum DrumType { Kick = 0, Snare, Clap, Hat, OpenHat, Perc, NumTypes };
-
-inline const char* drumName (int t)  { static const char* n[] = { "Kick", "Snare", "Clap", "Hat", "Open Hat", "Perc" }; return n[t]; }
-inline const char* noteName (int t)  { static const char* n[] = { "C1", "D1", "D#1", "F#1", "A#1", "A1" }; return n[t]; }
-inline int drumNote (int t)          { static const int n[] = { 36, 38, 39, 42, 46, 45 }; return n[t]; }
-inline juce::Colour drumColour (int t)
+struct Hit
 {
-    static const juce::uint32 c[] = { 0xffff6b35, 0xfff5b83d, 0xffff4fa3, 0xff2fd0e8, 0xff5b7cfa, 0xff4cd98a };
-    return juce::Colour (c[t]);
-}
-
-struct Hit { double time = 0; int type = 0; float strength = 0; };
+    double time = 0;
+    int type = 0;
+    float strength = 0;   // velocidad proporcional a la energia real (0.2 a 1)
+    float iso = 1.0f;     // indice de aislamiento (bleed score): 1 = solo, 0 = totalmente tapado por otros
+    float energy = 0;     // energia absoluta del golpe
+};
 
 struct OneShot
 {
     bool valid = false;
     juce::AudioBuffer<float> audio;   // limpio (consenso + filtros)
     juce::AudioBuffer<float> raw;     // la aparicion original sin limpiar (para el knob CLEAN)
+    int purity = 2;                   // 0 aislado, 1 parcial, 2 mezclado
+    float isolation = 0.0f;           // indice de aislamiento medio de las apariciones usadas (0 a 1)
 };
 
 struct Kit
@@ -38,6 +40,8 @@ struct Kit
     std::vector<float> thumb;            // pares min/max (1600 columnas) de la fuente
     std::vector<Hit> hits;               // golpes de cada elemento, ordenados por tiempo
     std::array<OneShot, NumTypes> shots; // un one-shot limpio por elemento
+    std::array<Timbre, NumTypes> timbre; // huella timbrica de cada one-shot
+    std::vector<Preset> presets;         // banco de sonidos generados (40)
 
     int count (int t) const { int n = 0; for (auto& h : hits) n += (h.type == t); return n; }
 };
@@ -46,6 +50,15 @@ namespace detail
 {
 constexpr int kOrder = 10, kN = 1 << kOrder, kHop = 256, kB = kN / 2 + 1;
 constexpr int kBands = 20, kFrames = 24, kDim = kBands * kFrames;
+
+// cuanto contamina cada elemento (columna) al que se esta extrayendo (fila)
+constexpr float kConf[NumTypes][NumTypes] = {
+    /* Kick    */ { 0.0f, 1.0f, 1.0f, 0.3f, 0.3f, 0.6f },
+    /* Snare   */ { 0.5f, 0.0f, 1.0f, 0.5f, 0.5f, 0.6f },
+    /* Clap    */ { 0.5f, 1.0f, 0.0f, 0.5f, 0.5f, 0.6f },
+    /* Hat     */ { 0.3f, 1.0f, 1.0f, 0.0f, 1.0f, 0.6f },
+    /* OpenHat */ { 0.3f, 1.0f, 1.0f, 1.0f, 0.0f, 0.6f },
+    /* Perc    */ { 0.5f, 1.0f, 1.0f, 0.6f, 0.6f, 0.0f } };
 
 struct Cand
 {
@@ -395,17 +408,10 @@ inline bool extractShot (const juce::AudioBuffer<float>& audio, const std::vecto
                          const std::vector<Hit>& hits, Cleaner& cleaner, OneShot& out)
 {
     static const double maxLen[] = { 0.45, 0.35, 0.35, 0.12, 0.45, 0.30 };
-    // cuanto contamina cada elemento (columna) al que se esta extrayendo (fila)
-    static const float conf[NumTypes][NumTypes] = {
-        /* Kick    */ { 0.0f, 1.0f, 1.0f, 0.3f, 0.3f, 0.6f },
-        /* Snare   */ { 0.5f, 0.0f, 1.0f, 0.5f, 0.5f, 0.6f },
-        /* Clap    */ { 0.5f, 1.0f, 0.0f, 0.5f, 0.5f, 0.6f },
-        /* Hat     */ { 0.3f, 1.0f, 1.0f, 0.0f, 1.0f, 0.6f },
-        /* OpenHat */ { 0.3f, 1.0f, 1.0f, 1.0f, 0.0f, 0.6f },
-        /* Perc    */ { 0.5f, 1.0f, 1.0f, 0.6f, 0.6f, 0.0f } };
+    const auto& conf = kConf;
 
     const int len = audio.getNumSamples();
-    const double win = 0.040;                       // ventana de coincidencia: +-40 ms
+    const double win = config().isoWindowSec;      // ventana de coincidencia (Config.h)
     const auto& cen = cands[(size_t) cl.centroid].feat;
 
     // ---- para cada aparicion: parecido, aislamiento y coincidencias con OTROS elementos
@@ -439,10 +445,12 @@ inline bool extractShot (const juce::AudioBuffer<float>& audio, const std::vecto
         if (r.size() < minN) r.clear();
         return r;
     };
+    int tier = 0;
     auto sel = collect ([] (const M& m) { return m.strict == 0.0f; }, 4);           // 1) ningun otro elemento a +-40 ms
-    if (sel.empty()) sel = collect ([] (const M& m) { return m.weighted <= 0.35f; }, 3);   // 2) solo contaminacion leve
+    if (sel.empty()) { sel = collect ([] (const M& m) { return m.weighted <= 0.35f; }, 3); tier = 1; }   // 2) solo contaminacion leve
     if (sel.empty())                                                                  // 3) los menos contaminados
     {
+        tier = 2;
         sel.resize (ms.size());
         std::iota (sel.begin(), sel.end(), (size_t) 0);
         std::sort (sel.begin(), sel.end(), [&] (size_t a, size_t b)
@@ -451,6 +459,12 @@ inline bool extractShot (const juce::AudioBuffer<float>& audio, const std::vecto
     }
     std::sort (sel.begin(), sel.end(), [&] (size_t a, size_t b) { return ms[a].sim > ms[b].sim; });
     if (sel.size() > 16) sel.resize (16);
+
+    // pureza de este one-shot: cuanto estuvo solo en las apariciones usadas
+    float isoSum = 0.0f;
+    for (size_t i : sel) isoSum += 1.0f / (1.0f + ms[i].weighted);
+    out.purity = tier;
+    out.isolation = isoSum / (float) sel.size();
 
     size_t refI = sel[0];
     double bestScore = -1.0;
@@ -508,14 +522,48 @@ inline bool extractShot (const juce::AudioBuffer<float>& audio, const std::vecto
         firApply (ch0, h);
         firApply (ch1, h);
     };
+    // ---- limpieza quirurgica por clase (valores en Config.h)
+    const Config& cfg = config();
     if (type == Kick)
     {
-        if (anyShare >= 0.25f) filt (3500.0, 255, false);                 // corta ataque/cola de hats, claps y snares
+        // paso bajo SOLO en la cola: el click del ataque se conserva y se limpian los siseos de platos
+        std::vector<float> t0 = ch0, t1 = ch1;
+        const auto h = firKernel (sr, cfg.kickTailLpHz, 255, false);
+        firApply (t0, h);
+        firApply (t1, h);
+        const int a = (int) (cfg.kickTailStartMs * 0.001 * sr), r = std::max (1, (int) (0.010 * sr));
+        for (int i = 0; i < L; ++i)
+        {
+            const float w = i < a ? 0.0f : (i >= a + r ? 1.0f : (float) (i - a) / (float) r);
+            ch0[(size_t) i] = ch0[(size_t) i] * (1.0f - w) + t0[(size_t) i] * w;
+            ch1[(size_t) i] = ch1[(size_t) i] * (1.0f - w) + t1[(size_t) i] * w;
+        }
+        if (anyShare >= 0.25f) filt (3500.0, 255, false);          // si hubo coincidencias, tambien el ataque
+    }
+    else if (type == Snare || type == Clap)
+    {
+        // compuerta de agudos: tras el transitorio, lo que hay por encima de la frecuencia de corte decae rapido
+        std::vector<float> l0 = ch0, l1 = ch1;
+        const auto h = firKernel (sr, cfg.snareGateHz, 255, false);
+        firApply (l0, h);
+        firApply (l1, h);
+        const int a = (int) (cfg.snareGateStartMs * 0.001 * sr);
+        const double tau = std::max (1.0, cfg.snareGateTauMs * 0.001 * sr);
+        for (int i = 0; i < L; ++i)
+        {
+            const float g = i < a ? 1.0f : (float) std::exp (-(double) (i - a) / tau);
+            ch0[(size_t) i] = l0[(size_t) i] + (ch0[(size_t) i] - l0[(size_t) i]) * g;
+            ch1[(size_t) i] = l1[(size_t) i] + (ch1[(size_t) i] - l1[(size_t) i]) * g;
+        }
+        if (kickShare >= 0.25f) filt (170.0, 2047, true);          // fuera el subgrave del kick
     }
     else if (type == Hat || type == OpenHat)
-        filt (400.0, 1023, true);                                           // los platos no tienen nada util por debajo
-    else if (kickShare >= 0.25f)
-        filt (170.0, 2047, true);                                           // Snare / Clap / Perc: fuera el subgrave del kick
+        filt (cfg.hatHpHz, 1023, true);                             // paso alto firme: fuera restos graves
+    else
+    {
+        filt (cfg.percHpHz, 1023, true);                            // congas / bongos: fuera el subgrave
+        if (kickShare >= 0.25f) filt (170.0, 2047, true);
+    }
 
     // ---- recorte: quita silencio inicial y cola por debajo de -49 dB
     float peakAbs = 1.0e-9f;
@@ -523,6 +571,8 @@ inline bool extractShot (const juce::AudioBuffer<float>& audio, const std::vecto
     int s0 = 0;
     while (s0 < L && std::max (std::abs (ch0[(size_t) s0]), std::abs (ch1[(size_t) s0])) < 0.03f * peakAbs) ++s0;
     s0 = std::max (0, s0 - 30);
+    for (int i = s0; i + 1 < std::min (L, s0 + (int) (0.003 * sr)); ++i)      // empieza en un cruce por cero
+        if (ch0[(size_t) i] * ch0[(size_t) i + 1] <= 0.0f) { s0 = i; break; }
 
     const int blk = std::max (16, (int) (0.003 * sr));
     int e = s0;
@@ -542,7 +592,7 @@ inline bool extractShot (const juce::AudioBuffer<float>& audio, const std::vecto
         out.audio.setSample (0, i, ch0[(size_t) (s0 + i)]);
         out.audio.setSample (1, i, ch1[(size_t) (s0 + i)]);
     }
-    const int fi = std::min (n, 24), fo = std::min (n / 4, (int) (0.01 * sr));
+    const int fi = std::min (n, std::max (24, (int) (cfg.fadeInMs * 0.001 * sr))), fo = std::min (n / 4, (int) (0.01 * sr));
     for (int i = 0; i < fi; ++i) out.audio.applyGain (i, 1, (float) i / (float) fi);
     for (int i = 0; i < fo; ++i) out.audio.applyGain (n - fo + i, 1, 1.0f - (float) i / (float) fo);
     const float mg = std::max (out.audio.getMagnitude (0, 0, n), out.audio.getMagnitude (1, 0, n));
@@ -571,6 +621,7 @@ inline std::shared_ptr<Kit> analyse (const juce::File& file, juce::AudioFormatMa
                                      const std::function<bool()>& cancelled)
 {
     using namespace detail;
+    const Config& cfg = config();
 
     std::unique_ptr<juce::AudioFormatReader> reader (fm.createReaderFor (file));
     if (reader == nullptr || reader->lengthInSamples < 16384) return nullptr;
@@ -748,9 +799,9 @@ inline std::shared_ptr<Kit> analyse (const juce::File& file, juce::AudioFormatMa
         }
         for (auto& c : t) cands.push_back (std::move (c));
     };
-    addGroup (pick (fLow, 0.06), fLow, 0);
-    addGroup (pick (fMid, 0.05), fMid, 1);
-    addGroup (pick (fHigh, 0.03), fHigh, 2);
+    addGroup (pick (fLow, cfg.debounceLow), fLow, 0);
+    addGroup (pick (fMid, cfg.debounceMid), fMid, 1);
+    addGroup (pick (fHigh, cfg.debounceHigh), fHigh, 2);
 
     Features feats (sr);
     for (auto& c : cands)
@@ -829,10 +880,38 @@ inline std::shared_ptr<Kit> analyse (const juce::File& file, juce::AudioFormatMa
                 for (int km : chosen[Kick]->members)
                     if (std::abs (cands[(size_t) km].sample - c.sample) <= (int) (0.02 * sr)) { dup = true; break; }
             if (dup) continue;
-            kit->hits.push_back ({ c.sample / sr, t, juce::jlimit (0.2f, 1.0f, std::sqrt (c.energy / e90)) });
+            kit->hits.push_back ({ c.sample / sr, t, juce::jlimit (0.2f, 1.0f, std::sqrt (c.energy / e90)), 1.0f, c.energy });
         }
     }
     std::sort (kit->hits.begin(), kit->hits.end(), [] (const Hit& a, const Hit& b) { return a.time < b.time; });
+
+    // ---- indice de aislamiento (bleed score) de cada golpe y filtro de falsos disparos
+    {
+        auto& H = kit->hits;
+        std::array<std::vector<float>, NumTypes> en;
+        for (const auto& h : H) en[(size_t) h.type].push_back (h.energy);
+        std::array<float, NumTypes> med {};
+        for (int t = 0; t < NumTypes; ++t)
+            if (! en[(size_t) t].empty())
+            {
+                std::sort (en[(size_t) t].begin(), en[(size_t) t].end());
+                med[(size_t) t] = en[(size_t) t][en[(size_t) t].size() / 2];
+            }
+        std::vector<Hit> keep;
+        for (size_t i = 0; i < H.size(); ++i)
+        {
+            double others = 0.0;
+            for (size_t j = i; j-- > 0 && H[i].time - H[j].time <= cfg.isoWindowSec;)
+                if (H[j].type != H[i].type) others += (double) kConf[H[i].type][H[j].type] * H[j].energy;
+            for (size_t j = i + 1; j < H.size() && H[j].time - H[i].time <= cfg.isoWindowSec; ++j)
+                if (H[j].type != H[i].type) others += (double) kConf[H[i].type][H[j].type] * H[j].energy;
+            Hit h = H[i];
+            h.iso = (float) ((double) h.energy / ((double) h.energy + others + 1.0e-12));
+            if (h.iso < cfg.isoThreshold && h.energy < 0.5f * med[(size_t) h.type]) continue;   // debil y tapado: falso disparo
+            keep.push_back (h);
+        }
+        H = std::move (keep);
+    }
 
     // ---- tempo: autocorrelacion de la curva de onset (60-200 BPM, plegado a 80-170) y afinado a 8 pulsos
     {
@@ -882,6 +961,11 @@ inline std::shared_ptr<Kit> analyse (const juce::File& file, juce::AudioFormatMa
         if (chosen[(size_t) t] != nullptr)
             extractShot (audio, mono, sr, t, cands, *chosen[(size_t) t], allS, kit->hits, cleaner, kit->shots[(size_t) t]);
     }
+    // ---- huella timbrica de cada one-shot y banco de 40 sonidos generados por sintesis
+    for (int t = 0; t < NumTypes; ++t)
+        if (kit->shots[(size_t) t].valid) kit->timbre[(size_t) t] = describe (kit->shots[(size_t) t].audio, sr);
+    kit->presets = buildBank (kit->timbre, sr, cfg, cancelled);
+    if (cancelled()) return nullptr;
     return kit;
 }
 } // namespace dc
