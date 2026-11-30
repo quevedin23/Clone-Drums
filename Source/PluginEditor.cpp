@@ -244,7 +244,7 @@ public:
         // version (para saber siempre cual esta instalada)
         g.setColour (juce::Colours::grey);
         g.setFont (10.0f);
-        g.drawText ("v0.4.1", 880, 682, 100, 14, juce::Justification::centredRight);
+        g.drawText ("v0.4.2", 880, 682, 100, 14, juce::Justification::centredRight);
 
         // ---- cabecera: logo + nombre (mas pequeno) + OUT
         {
@@ -487,7 +487,7 @@ public:
                     kMidi.getX() + 372, kMidi.getY() + 6, 190, 24, juce::Justification::centred);
         g.setColour (juce::Colours::lightgrey);
         g.setFont (11.0f);
-        g.drawText (ready ? (editMode ? "Modo edicion: clic = poner/quitar nota" : "Clic = punto de inicio   |   arrastra al arrangement") : "El mapa MIDI aparece aqui tras el analisis",
+        g.drawText (ready ? (editMode ? "Edicion: clic = poner/quitar" : "Clic: inicio  |  arrastra al DAW") : "El mapa MIDI aparece aqui tras el analisis",
                     kMidi.getX() + 746, kMidi.getY() + 6, 204, 24, juce::Justification::centredRight);
 
         const auto grid = midiGrid();
